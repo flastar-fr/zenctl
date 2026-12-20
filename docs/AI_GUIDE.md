@@ -251,3 +251,16 @@ zenctl eval 'const [prefix] = arguments; return listAllTabs().filter(t => t.url.
 - Remember that `folder delete <FOLDER>` **closes its tabs** unless `--keep-tabs` is passed.
 - Essential tabs (`"essential": true`) cannot be moved across workspaces; `move` skips them with a warning.
 - Do not call `eval` with destructive actions without inspecting affected tabs first.
+
+---
+
+## 8. Native Messaging Host & Zen Extension
+
+`zenctl` also embeds a WebExtensions Native Messaging host (`zenctl native-host`, host name `io.zenctl.host`, allowed extension ID `zenctl@flastar.dev`) used by the companion **Zenctl AI** extension (`extension/`).
+
+- `zenctl init` registers both the OS launcher flags (`--marionette` + `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1`) and the Native Messaging manifest/wrapper:
+  - Linux: `~/.local/share/zenctl/native-host.sh` + `~/.mozilla/native-messaging-hosts/io.zenctl.host.json`
+  - macOS: `~/.local/share/zenctl/native-host.sh` + `~/Library/Application Support/Mozilla/NativeMessagingHosts/io.zenctl.host.json`
+  - Windows: `%LOCALAPPDATA%\zenctl\native-host.cmd` + `%LOCALAPPDATA%\zenctl\io.zenctl.host.json` + `HKCU\Software\Mozilla\NativeMessagingHosts\io.zenctl.host`
+- The extension provides both a **quick popup** (`Alt+Shift+Z`) and a **persistent sidebar** (`Alt+Shift+S`).
+- By default it invokes `agy` with `--model gemini-helium-medium --mode auto --output-format stream-json`; both model and mode (`auto`, `accept-edits`, `plan`) are changeable from the UI and persisted in `browser.storage.local`.

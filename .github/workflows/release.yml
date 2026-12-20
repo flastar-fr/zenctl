@@ -49,6 +49,20 @@ jobs:
           name: ${{ matrix.asset_name }}
           path: staging/${{ matrix.asset_name }}
 
+      - name: Package Zen Extension (.xpi)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          mkdir -p staging
+          (cd extension && zip -r ../staging/zenctl-extension.xpi .)
+
+      - name: Upload Zen Extension Artifact
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: zenctl-extension.xpi
+          path: staging/zenctl-extension.xpi
+
   release-and-bump:
     needs: build
     runs-on: ubuntu-latest

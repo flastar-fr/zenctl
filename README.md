@@ -64,6 +64,27 @@ zenctl folder delete "Deep Dive" --keep-tabs
 zenctl eval 'return getWindowTabs(win).length;'
 ```
 
+## Zen Browser Extension (Popup + Sidebar with `agy`)
+
+The repo includes the **Zenctl AI** WebExtension under `extension/` that talks to `zenctl native-host` and streams `agy` directly inside Zen Browser:
+
+- **Quick popup**: `Alt+Shift+Z`
+- **Persistent sidebar**: `Alt+Shift+S`
+- **Defaults**: `agy --model gemini-helium-medium --mode auto` (model, mode `auto`/`accept-edits`/`plan`, and active-tab context toggle are all changeable in the UI).
+- **Quick actions**: workspace switching pills and one-click unload of inactive workspaces without invoking the LLM.
+
+`zenctl init` automatically installs the Native Messaging manifest (`io.zenctl.host`) on Linux, macOS, and Windows.
+
+To package the extension locally:
+
+```bash
+mkdir -p dist && (cd extension && zip -r ../dist/zenctl-extension.xpi .)
+```
+
+Install it in Zen Browser:
+- **Temporary**: open `about:debugging#/runtime/this-firefox` → *Load Temporary Add-on* → select `extension/manifest.json`.
+- **Permanent** (Zen allows unsigned add-ons): set `xpinstall.signatures.required` to `false` in `about:config`, then drag-and-drop `dist/zenctl-extension.xpi` (or load it from `about:addons` → *Install Add-on From File…*).
+
 ## Build from Source
 
 ```bash
@@ -75,8 +96,8 @@ The release binary is output to `target/release/zenctl` (or `target/release/zenc
 
 ## Security Note
 
-Marionette listens only on `127.0.0.1:2828` (local loopback) by default. Enabling `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1` grants local clients full privileged control over Zen Browser while `--marionette` is active. Run `zenctl init --uninstall` to revert launcher configuration at any time.
+Marionette listens only on `127.0.0.1:2828` (local loopback) by default. Enabling `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1` grants local clients full privileged control over Zen Browser while `--marionette` is active. Run `zenctl init --uninstall` to revert launcher and native-host configuration at any time.
 
 ## Releases
 
-Pushes to `master` trigger `.github/workflows/release.yml`, which builds binaries for Linux (`zenctl-linux-x64`), Windows (`zenctl-windows-x64.exe`), and macOS (`zenctl-macos-arm64`), publishes a GitHub Release, and bumps the patch version in `Cargo.toml` / `Cargo.lock`.
+Pushes to `master` trigger `.github/workflows/release.yml`, which builds binaries for Linux (`zenctl-linux-x64`), Windows (`zenctl-windows-x64.exe`), and macOS (`zenctl-macos-arm64`), packages `zenctl-extension.xpi`, publishes a GitHub Release, and bumps the patch version in `Cargo.toml` / `Cargo.lock`.
