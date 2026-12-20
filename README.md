@@ -1,0 +1,82 @@
+# zenctl
+
+CLI tool written in Rust to control **Zen Browser** (tabs, workspaces, tab folders, and privileged `chrome` JS) over Marionette v3 — designed for scripting and AI agents.
+
+## Features
+
+- **Cross-platform `init` & `launch`**: configures Zen Browser to start with `--marionette` and `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1` on Linux (native & Flatpak `.desktop`), Windows (user env + `.lnk` shortcuts), and macOS (LaunchAgent + wrapper).
+- **Full workspace visibility**: uses `gZenWorkspaces.allStoredTabs` and persistent tab IDs, so unloaded tabs in inactive workspaces are listed and controllable just like active tabs.
+- **Tab folders support**: list, create (including subfolders and custom emoji/URL icons), add/remove tabs, rename, move across workspaces, collapse/expand, unload, and delete (with `--keep-tabs`).
+- **AI-friendly**: global `--json` output, deterministic exit codes (`0` ok, `1` error, `2` Marionette unreachable), and full documentation embedded directly in the binary via `zenctl docs`.
+
+## Quick Start
+
+```bash
+# 1. Configure your Zen Browser launcher once
+zenctl init
+
+# 2. Restart Zen Browser (or launch it directly)
+zenctl launch --wait 10
+
+# 3. Verify connection
+zenctl status
+zenctl --json workspaces
+zenctl --json tabs
+```
+
+## Documentation
+
+The full AI-agent reference guide is embedded inside the binary:
+
+```bash
+zenctl docs          # Full reference guide (docs/AI_GUIDE.md)
+zenctl docs --short  # Compact cheat sheet
+zenctl --help        # Command overview
+```
+
+## Common Commands
+
+```bash
+# Inspect
+zenctl status
+zenctl workspaces
+zenctl tabs --ws "Space" --search "github"
+zenctl folders
+
+# Workspaces
+zenctl switch-ws "In video"
+zenctl unload-ws --other
+
+# Tabs
+zenctl open https://example.com --ws "Space" --bg
+zenctl move <TAB_ID> --to "In video"
+zenctl activate <TAB_ID>
+zenctl close --match "example.com" --dry-run
+
+# Folders
+zenctl folder create "Research" <TAB_ID_1> <TAB_ID_2> --icon "🧪"
+zenctl folder add "Research" <TAB_ID_3>
+zenctl folder rename "Research" "Deep Dive"
+zenctl folder collapse "Deep Dive"
+zenctl folder delete "Deep Dive" --keep-tabs
+
+# Privileged chrome JS escape hatch
+zenctl eval 'return getWindowTabs(win).length;'
+```
+
+## Build from Source
+
+```bash
+cargo test
+cargo build --release
+```
+
+The release binary is output to `target/release/zenctl` (or `target/release/zenctl.exe` on Windows).
+
+## Security Note
+
+Marionette listens only on `127.0.0.1:2828` (local loopback) by default. Enabling `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1` grants local clients full privileged control over Zen Browser while `--marionette` is active. Run `zenctl init --uninstall` to revert launcher configuration at any time.
+
+## Releases
+
+Pushes to `master` trigger `.github/workflows/release.yml`, which builds binaries for Linux (`zenctl-linux-x64`), Windows (`zenctl-windows-x64.exe`), and macOS (`zenctl-macos-arm64`), publishes a GitHub Release, and bumps the patch version in `Cargo.toml` / `Cargo.lock`.
