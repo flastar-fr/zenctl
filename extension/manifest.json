@@ -1,0 +1,52 @@
+{
+  "manifest_version": 2,
+  "name": "Zenctl AI",
+  "version": "0.1.0",
+  "description": "Control Zen Browser tabs, workspaces, and folders via agy and zenctl.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "zenctl@flastar.dev",
+      "strict_min_version": "115.0"
+    }
+  },
+  "icons": {
+    "48": "icons/icon.svg",
+    "96": "icons/icon.svg"
+  },
+  "permissions": [
+    "nativeMessaging",
+    "activeTab",
+    "tabs",
+    "storage"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "browser_action": {
+    "default_popup": "popup.html",
+    "default_title": "Zenctl AI (Alt+Shift+Z)",
+    "default_icon": {
+      "48": "icons/icon.svg",
+      "96": "icons/icon.svg"
+    }
+  },
+  "sidebar_action": {
+    "default_panel": "sidebar.html",
+    "default_title": "Zenctl AI",
+    "default_icon": "icons/icon.svg"
+  },
+  "commands": {
+    "_execute_browser_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+Z"
+      },
+      "description": "Open Zenctl AI quick popup"
+    },
+    "_execute_sidebar_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
+      "description": "Toggle Zenctl AI sidebar"
+    }
+  }
+}

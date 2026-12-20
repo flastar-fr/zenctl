@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Zenctl AI</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body class="mode-popup">
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <span id="status-dot" class="status-dot" aria-hidden="true"></span>
+          <span class="brand-title">Zenctl AI</span>
+          <span id="status-meta" class="status-meta">Connexion…</span>
+        </div>
+        <div class="topbar-actions">
+          <button id="open-sidebar-btn" class="icon-btn" type="button" title="Ouvrir la sidebar">Sidebar</button>
+          <button id="settings-btn" class="icon-btn" type="button" title="Modèle &amp; mode">Modèle</button>
+          <button id="new-chat-btn" class="icon-btn" type="button" title="Nouvelle conversation">+ New</button>
+        </div>
+      </header>
+
+      <div id="controls-bar" class="controls-bar hidden">
+        <select id="model-select" class="ctrl-select" aria-label="Modèle agy"></select>
+        <select id="mode-select" class="ctrl-select" aria-label="Mode d'exécution">
+          <option value="auto">auto</option>
+          <option value="accept-edits">accept-edits</option>
+          <option value="plan">plan</option>
+        </select>
+        <label class="ctx-toggle" title="Inclure le titre, l'URL et la sélection de l'onglet actif">
+          <input id="ctx-checkbox" type="checkbox" checked />
+          <span>Onglet actif</span>
+        </label>
+      </div>
+
+      <div id="ws-strip" class="ws-strip hidden"></div>
+      <div id="banner" class="banner hidden"></div>
+
+      <main id="messages" class="messages"></main>
+
+      <footer class="composer">
+        <div class="composer-row">
+          <textarea
+            id="prompt-input"
+            class="composer-input"
+            rows="1"
+            placeholder="Demande à agy de gérer tes onglets… (Entrée pour envoyer)"
+          ></textarea>
+          <button id="send-btn" class="send-btn" type="button">Envoyer</button>
+        </div>
+        <div class="composer-foot">
+          <span id="model-badge">Gemini Helium (Medium) · auto</span>
+          <span>Shift+Entrée : saut de ligne</span>
+        </div>
+      </footer>
+    </div>
+    <script src="ui.js"></script>
+  </body>
+</html>
