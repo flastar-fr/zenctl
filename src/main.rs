@@ -1,8 +1,235 @@
-#[allow(dead_code)]
+mod cli;
+mod commands;
 mod js;
-#[allow(dead_code)]
 mod marionette;
-#[allow(dead_code)]
 mod setup;
 
-fn main() {}
+use clap::Parser;
+use cli::{Cli, Command, FolderCommand};
+use commands::{eval, folders, status, tabs, workspaces, ConnConfig};
+use marionette::MarionetteError;
+use setup::{launch_zen, print_init_report, run_init, InitOptions};
+use std::process::ExitCode;
+
+const AI_GUIDE: &str = include_str!("../docs/AI_GUIDE.md");
+const AI_GUIDE_SHORT: &str = "\
+zenctl — Quick Cheat Sheet for AI Agents
+========================================
+Global flags: --json (always recommended), --host 127.0.0.1, --port 2828, --timeout 20
+Exit codes:   0 ok | 1 error | 2 Marionette unreachable (run `zenctl init` or `zenctl launch --wait 10`)
+
+Setup:
+  zenctl init [--check | --dry-run | --uninstall | --launch]
+  zenctl launch [--bin PATH] [--wait SECS]
+  zenctl docs [--short]
+
+Inspect:
+  zenctl --json status
+  zenctl --json workspaces
+  zenctl --json tabs [--ws WS] [--folder FOLDER] [--pinned] [--unloaded] [--active] [--search TEXT]
+  zenctl --json folders [--ws WS]
+
+Workspaces:
+  zenctl switch-ws <WS>
+  zenctl unload-ws <WS | --other>
+
+Tabs:
+  zenctl open <URL...> [--ws WS] [--folder FOLDER] [--bg] [--pin]
+  zenctl close [<TAB_ID...> | --match TEXT] [--ws WS] [--folder FOLDER] [--dry-run]
+  zenctl activate <TAB_ID>
+  zenctl move <TAB_ID...> --to <WS>
+  zenctl pin <TAB_ID...> | unpin <TAB_ID...> | reload <TAB_ID...> [--bypass-cache] | unload <TAB_ID...>
+
+Folders:
+  zenctl folder list [--ws WS]
+  zenctl folder create <NAME> [TAB_ID...] [--ws WS] [--parent FOLDER] [--icon EMOJI|URL] [--collapsed]
+  zenctl folder add <FOLDER> <TAB_ID...>
+  zenctl folder remove <TAB_ID...> [--unpin]
+  zenctl folder rename <FOLDER> <NEW_NAME>
+  zenctl folder icon <FOLDER> [<EMOJI|URL> | --clear]
+  zenctl folder move <FOLDER> --to <WS>
+  zenctl folder collapse [<FOLDER> | --all] | expand [<FOLDER> | --all]
+  zenctl folder unload <FOLDER>
+  zenctl folder delete <FOLDER> [--keep-tabs]
+
+Escape hatch (privileged chrome JS):
+  zenctl eval '<JS body returning JSON>' [--arg <JSON>...]
+";
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let cfg = ConnConfig {
+        host: cli.host.clone(),
+        port: cli.port,
+        timeout: cli.timeout,
+        json: cli.json,
+    };
+
+    let result = dispatch(cli, &cfg);
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            if let Some(m_err) = err.downcast_ref::<MarionetteError>() {
+                if matches!(m_err, MarionetteError::ConnectionRefused { .. }) {
+                    eprintln!("Error: {m_err}");
+                    return ExitCode::from(2);
+                }
+            }
+            eprintln!("Error: {err:#}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
+    match cli.command {
+        Command::Init {
+            check,
+            dry_run,
+            uninstall,
+            launch,
+        } => {
+            let report = run_init(
+                InitOptions {
+                    check,
+                    dry_run,
+                    uninstall,
+                    launch,
+                },
+                &cfg.host,
+                cfg.port,
+            )?;
+            if cfg.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print_init_report(&report);
+            }
+            Ok(())
+        }
+        Command::Launch { bin, wait } => {
+            let desc = launch_zen(bin.as_deref(), &cfg.host, cfg.port, wait)?;
+            if cfg.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "launched": true,
+                        "command": desc,
+                        "endpoint": format!("{}:{}", cfg.host, cfg.port),
+                        "waitedSecs": wait,
+                    }))?
+                );
+            } else {
+                println!("Launched Zen Browser ({desc}).");
+                if let Some(secs) = wait {
+                    println!(
+                        "Marionette is reachable at {}:{} (waited up to {secs}s).",
+                        cfg.host, cfg.port
+                    );
+                }
+            }
+            Ok(())
+        }
+        Command::Docs { short } => {
+            if short {
+                print!("{AI_GUIDE_SHORT}");
+            } else {
+                print!("{AI_GUIDE}");
+            }
+            Ok(())
+        }
+        Command::Status => status::status(cfg),
+        Command::Workspaces => workspaces::list(cfg),
+        Command::SwitchWs { workspace } => workspaces::switch(cfg, &workspace),
+        Command::UnloadWs { workspace, other } => {
+            workspaces::unload(cfg, workspace.as_deref(), other)
+        }
+        Command::Tabs {
+            ws,
+            folder,
+            pinned,
+            unloaded,
+            active,
+            search,
+        } => tabs::list(
+            cfg,
+            tabs::TabFilter {
+                ws: ws.as_deref(),
+                folder: folder.as_deref(),
+                pinned,
+                unloaded,
+                active,
+                search: search.as_deref(),
+            },
+        ),
+        Command::Open {
+            urls,
+            ws,
+            folder,
+            bg,
+            pin,
+        } => tabs::open(cfg, &urls, ws.as_deref(), folder.as_deref(), bg, pin),
+        Command::Close {
+            tab_ids,
+            match_str,
+            ws,
+            folder,
+            dry_run,
+        } => tabs::close(
+            cfg,
+            &tab_ids,
+            match_str.as_deref(),
+            ws.as_deref(),
+            folder.as_deref(),
+            dry_run,
+        ),
+        Command::Activate { tab_id } => tabs::activate(cfg, &tab_id),
+        Command::Move { tab_ids, to } => tabs::move_tabs(cfg, &tab_ids, &to),
+        Command::Pin { tab_ids } => tabs::pin(cfg, &tab_ids),
+        Command::Unpin { tab_ids } => tabs::unpin(cfg, &tab_ids),
+        Command::Reload {
+            tab_ids,
+            bypass_cache,
+        } => tabs::reload(cfg, &tab_ids, bypass_cache),
+        Command::Unload { tab_ids } => tabs::unload(cfg, &tab_ids),
+        Command::Folders { ws } => folders::list(cfg, ws.as_deref()),
+        Command::Folder { command } => match command {
+            FolderCommand::List { ws } => folders::list(cfg, ws.as_deref()),
+            FolderCommand::Create {
+                name,
+                tab_ids,
+                ws,
+                parent,
+                icon,
+                collapsed,
+            } => folders::create(
+                cfg,
+                &name,
+                &tab_ids,
+                ws.as_deref(),
+                parent.as_deref(),
+                icon.as_deref(),
+                collapsed,
+            ),
+            FolderCommand::Add { folder, tab_ids } => folders::add_tabs(cfg, &folder, &tab_ids),
+            FolderCommand::Remove { tab_ids, unpin } => folders::remove_tabs(cfg, &tab_ids, unpin),
+            FolderCommand::Rename { folder, new_name } => folders::rename(cfg, &folder, &new_name),
+            FolderCommand::Icon {
+                folder,
+                icon,
+                clear,
+            } => folders::set_icon(cfg, &folder, icon.as_deref(), clear),
+            FolderCommand::Move { folder, to } => folders::move_folder(cfg, &folder, &to),
+            FolderCommand::Collapse { folder, all } => {
+                folders::set_collapsed(cfg, folder.as_deref(), all, true)
+            }
+            FolderCommand::Expand { folder, all } => {
+                folders::set_collapsed(cfg, folder.as_deref(), all, false)
+            }
+            FolderCommand::Unload { folder } => folders::unload(cfg, &folder),
+            FolderCommand::Delete { folder, keep_tabs } => {
+                folders::delete(cfg, &folder, keep_tabs)
+            }
+        },
+        Command::Eval { js, args } => eval::eval(cfg, &js, &args),
+    }
+}

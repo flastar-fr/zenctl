@@ -1,0 +1,415 @@
+use clap::{Parser, Subcommand};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "zenctl",
+    version,
+    about = "Control Zen Browser tabs, workspaces, and folders via Marionette v3",
+    long_about = "Control a running Zen Browser instance (tabs, workspaces, folders, and privileged chrome JS)\n\
+                  over Marionette v3. Run `zenctl init` once to enable remote control on your launcher.\n\
+                  Run `zenctl docs` for the full AI-agent reference guide (or `zenctl docs --short`)."
+)]
+pub struct Cli {
+    /// Marionette host
+    #[arg(long, global = true, env = "ZEN_MARIONETTE_HOST", default_value = "127.0.0.1")]
+    pub host: String,
+
+    /// Marionette TCP port
+    #[arg(long, global = true, env = "ZEN_MARIONETTE_PORT", default_value_t = 2828)]
+    pub port: u16,
+
+    /// Socket timeout in seconds
+    #[arg(long, global = true, env = "ZEN_MARIONETTE_TIMEOUT", default_value_t = 20)]
+    pub timeout: u64,
+
+    /// Emit structured JSON output (recommended for scripts and AI agents)
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Configure Zen Browser to launch with Marionette and system access enabled
+    Init {
+        /// Check current configuration and live Marionette reachability without modifying anything
+        #[arg(long)]
+        check: bool,
+        /// Show what would be changed without writing files
+        #[arg(long)]
+        dry_run: bool,
+        /// Remove configuration created by `zenctl init`
+        #[arg(long)]
+        uninstall: bool,
+        /// Launch Zen Browser immediately after configuring and wait for Marionette
+        #[arg(long)]
+        launch: bool,
+    },
+
+    /// Launch Zen Browser detached with Marionette and MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1
+    Launch {
+        /// Explicit path to Zen Browser executable
+        #[arg(long)]
+        bin: Option<String>,
+        /// Wait up to N seconds for Marionette TCP port to become reachable
+        #[arg(long)]
+        wait: Option<u64>,
+    },
+
+    /// Print embedded documentation designed for AI agents and automation
+    #[command(aliases = ["doc", "guide", "manual"])]
+    Docs {
+        /// Print a compact cheat sheet instead of the full reference guide
+        #[arg(long)]
+        short: bool,
+    },
+
+    /// Check Marionette connection and show a summary of windows, workspaces, folders, and tabs
+    Status,
+
+    /// List all Zen workspaces
+    #[command(alias = "ws")]
+    Workspaces,
+
+    /// Switch the active workspace
+    SwitchWs {
+        /// Workspace UUID, exact name, or unique case-insensitive substring
+        workspace: String,
+    },
+
+    /// Unload (discard) tabs in a workspace (or all other workspaces with --other)
+    UnloadWs {
+        /// Target workspace (UUID, name, or unique substring). Required unless --other is set.
+        workspace: Option<String>,
+        /// Unload all workspaces except the active one
+        #[arg(long)]
+        other: bool,
+    },
+
+    /// List tabs across all workspaces (including unloaded inactive-workspace tabs)
+    Tabs {
+        /// Filter to a specific workspace
+        #[arg(long)]
+        ws: Option<String>,
+        /// Filter to a specific folder (includes nested subfolder tabs)
+        #[arg(long)]
+        folder: Option<String>,
+        /// Only show pinned tabs
+        #[arg(long)]
+        pinned: bool,
+        /// Only show unloaded (pending/discarded) tabs
+        #[arg(long)]
+        unloaded: bool,
+        /// Only show active/selected tabs
+        #[arg(long)]
+        active: bool,
+        /// Case-insensitive substring filter on title or URL
+        #[arg(long)]
+        search: Option<String>,
+    },
+
+    /// Open one or more URLs in a workspace (and optionally inside a folder)
+    Open {
+        /// One or more URLs to open
+        #[arg(required = true)]
+        urls: Vec<String>,
+        /// Target workspace (defaults to active workspace)
+        #[arg(long)]
+        ws: Option<String>,
+        /// Place newly opened tab(s) into this folder (automatically pins them)
+        #[arg(long)]
+        folder: Option<String>,
+        /// Open in background without switching workspace or focusing the tab
+        #[arg(long)]
+        bg: bool,
+        /// Pin the newly opened tab(s)
+        #[arg(long)]
+        pin: bool,
+    },
+
+    /// Close tabs by ID or case-insensitive title/URL substring match
+    Close {
+        /// Tab IDs (from `zenctl tabs`)
+        tab_ids: Vec<String>,
+        /// Close tabs whose title or URL contains this substring (case-insensitive)
+        #[arg(long = "match")]
+        match_str: Option<String>,
+        /// Restrict closing to a specific workspace
+        #[arg(long)]
+        ws: Option<String>,
+        /// Restrict closing to a specific folder (recursive)
+        #[arg(long)]
+        folder: Option<String>,
+        /// Show which tabs would be closed without actually closing them
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// Activate a tab (switching workspace and revealing collapsed parent folders if needed)
+    Activate {
+        /// Tab ID (from `zenctl tabs`)
+        tab_id: String,
+    },
+
+    /// Move one or more tabs to another workspace
+    Move {
+        /// Tab IDs (from `zenctl tabs`)
+        #[arg(required = true)]
+        tab_ids: Vec<String>,
+        /// Destination workspace (UUID, name, or unique substring)
+        #[arg(long)]
+        to: String,
+    },
+
+    /// Pin one or more tabs
+    Pin {
+        #[arg(required = true)]
+        tab_ids: Vec<String>,
+    },
+
+    /// Unpin one or more tabs
+    Unpin {
+        #[arg(required = true)]
+        tab_ids: Vec<String>,
+    },
+
+    /// Reload one or more tabs
+    Reload {
+        #[arg(required = true)]
+        tab_ids: Vec<String>,
+        /// Bypass cache when reloading
+        #[arg(long)]
+        bypass_cache: bool,
+    },
+
+    /// Unload (discard) one or more tabs from memory
+    Unload {
+        #[arg(required = true)]
+        tab_ids: Vec<String>,
+    },
+
+    /// List all Zen tab folders (shortcut for `zenctl folder list`)
+    Folders {
+        /// Filter to a specific workspace
+        #[arg(long)]
+        ws: Option<String>,
+    },
+
+    /// Manage Zen tab folders (create, add/remove tabs, rename, icon, move, collapse/expand, unload, delete)
+    Folder {
+        #[command(subcommand)]
+        command: FolderCommand,
+    },
+
+    /// Execute arbitrary async-capable JavaScript in Zen's privileged chrome context
+    Eval {
+        /// JavaScript body (`win`, `gBrowser`, `gZenWorkspaces`, `gZenFolders`, `Services`, and helpers are in scope)
+        js: String,
+        /// Optional JSON arguments passed to the script as `arguments[0]`, `arguments[1]`, ...
+        #[arg(long = "arg")]
+        args: Vec<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FolderCommand {
+    /// List all folders across workspaces
+    List {
+        /// Filter to a specific workspace
+        #[arg(long)]
+        ws: Option<String>,
+    },
+
+    /// Create a new folder (or subfolder with --parent)
+    Create {
+        /// Folder label
+        name: String,
+        /// Optional tab IDs to include in the new folder (they will be pinned)
+        tab_ids: Vec<String>,
+        /// Target workspace (defaults to parent folder's workspace or active workspace)
+        #[arg(long)]
+        ws: Option<String>,
+        /// Parent folder (ID, name, or unique substring) to create a subfolder inside
+        #[arg(long)]
+        parent: Option<String>,
+        /// Custom icon: emoji/glyph (rendered as SVG) or URL (http/https/chrome/data/moz-)
+        #[arg(long)]
+        icon: Option<String>,
+        /// Create the folder collapsed
+        #[arg(long)]
+        collapsed: bool,
+    },
+
+    /// Add one or more tabs into an existing folder (moves to folder's workspace and pins them)
+    Add {
+        /// Target folder (ID, name, or unique substring)
+        folder: String,
+        /// Tab IDs to add
+        #[arg(required = true)]
+        tab_ids: Vec<String>,
+    },
+
+    /// Remove one or more tabs from their folder (ungroup)
+    Remove {
+        /// Tab IDs to remove from their folder
+        #[arg(required = true)]
+        tab_ids: Vec<String>,
+        /// Also unpin the tabs after removing them from the folder
+        #[arg(long)]
+        unpin: bool,
+    },
+
+    /// Rename a folder
+    Rename {
+        /// Folder (ID, name, or unique substring)
+        folder: String,
+        /// New label for the folder
+        new_name: String,
+    },
+
+    /// Set or clear a folder's custom icon
+    Icon {
+        /// Folder (ID, name, or unique substring)
+        folder: String,
+        /// Emoji/glyph or icon URL (omit when using --clear)
+        icon: Option<String>,
+        /// Clear the custom icon
+        #[arg(long)]
+        clear: bool,
+    },
+
+    /// Move a folder and its tabs to another workspace
+    Move {
+        /// Folder (ID, name, or unique substring)
+        folder: String,
+        /// Destination workspace (UUID, name, or unique substring)
+        #[arg(long)]
+        to: String,
+    },
+
+    /// Collapse a folder (or all folders in the active workspace with --all)
+    Collapse {
+        /// Folder (ID, name, or unique substring). Required unless --all is set.
+        folder: Option<String>,
+        /// Collapse all folders in the active workspace
+        #[arg(long)]
+        all: bool,
+    },
+
+    /// Expand a folder (or all folders in the active workspace with --all)
+    Expand {
+        /// Folder (ID, name, or unique substring). Required unless --all is set.
+        folder: Option<String>,
+        /// Expand all folders in the active workspace
+        #[arg(long)]
+        all: bool,
+    },
+
+    /// Unload (discard) all tabs inside a folder and collapse it
+    Unload {
+        /// Folder (ID, name, or unique substring)
+        folder: String,
+    },
+
+    /// Delete a folder (closes its tabs unless --keep-tabs is specified)
+    Delete {
+        /// Folder (ID, name, or unique substring)
+        folder: String,
+        /// Unpack tabs out of the folder instead of closing them
+        #[arg(long)]
+        keep_tabs: bool,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_global_json_before_or_after_subcommand() {
+        let a = Cli::try_parse_from(["zenctl", "--json", "tabs", "--ws", "Space"]).unwrap();
+        assert!(a.json);
+        assert!(matches!(a.command, Command::Tabs { .. }));
+
+        let b = Cli::try_parse_from(["zenctl", "tabs", "--ws", "Space", "--json"]).unwrap();
+        assert!(b.json);
+        assert!(matches!(b.command, Command::Tabs { .. }));
+    }
+
+    #[test]
+    fn parses_folder_create_with_options() {
+        let cli = Cli::try_parse_from([
+            "zenctl",
+            "folder",
+            "create",
+            "Research",
+            "id-1",
+            "id-2",
+            "--ws",
+            "Space",
+            "--icon",
+            "🧪",
+            "--collapsed",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Folder {
+                command:
+                    FolderCommand::Create {
+                        name,
+                        tab_ids,
+                        ws,
+                        icon,
+                        collapsed,
+                        ..
+                    },
+            } => {
+                assert_eq!(name, "Research");
+                assert_eq!(tab_ids, vec!["id-1", "id-2"]);
+                assert_eq!(ws.as_deref(), Some("Space"));
+                assert_eq!(icon.as_deref(), Some("🧪"));
+                assert!(collapsed);
+            }
+            _ => panic!("unexpected command variant"),
+        }
+    }
+
+    #[test]
+    fn parses_close_with_match_and_dry_run() {
+        let cli = Cli::try_parse_from(["zenctl", "close", "--match", "youtube", "--dry-run"]).unwrap();
+        match cli.command {
+            Command::Close {
+                tab_ids,
+                match_str,
+                dry_run,
+                ..
+            } => {
+                assert!(tab_ids.is_empty());
+                assert_eq!(match_str.as_deref(), Some("youtube"));
+                assert!(dry_run);
+            }
+            _ => panic!("unexpected command variant"),
+        }
+    }
+
+    #[test]
+    fn parses_eval_with_json_args() {
+        let cli = Cli::try_parse_from([
+            "zenctl",
+            "eval",
+            "return arguments[0] + 1;",
+            "--arg",
+            "41",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Eval { js, args } => {
+                assert_eq!(js, "return arguments[0] + 1;");
+                assert_eq!(args, vec!["41"]);
+            }
+            _ => panic!("unexpected command variant"),
+        }
+    }
+}
