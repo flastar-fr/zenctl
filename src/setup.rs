@@ -1,0 +1,964 @@
+use crate::marionette::is_reachable;
+use anyhow::{anyhow, bail, Context, Result};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy)]
+pub struct InitOptions {
+    pub check: bool,
+    pub dry_run: bool,
+    pub uninstall: bool,
+    pub launch: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InitReport {
+    pub platform: &'static str,
+    pub action: &'static str,
+    pub configured: bool,
+    pub marionette_reachable: bool,
+    pub endpoint: String,
+    pub target_path: Option<String>,
+    pub source_path: Option<String>,
+    pub changes: usize,
+    pub messages: Vec<String>,
+    pub launched: bool,
+}
+
+pub fn run_init(opts: InitOptions, host: &str, port: u16) -> Result<InitReport> {
+    let reachable = is_reachable(host, port, 400);
+    let mut report = platform_init(opts, host, port, reachable)?;
+
+    if opts.launch && !opts.check && !opts.dry_run && !opts.uninstall {
+        launch_zen(None, host, port, Some(15))?;
+        report.launched = true;
+        report.marionette_reachable = is_reachable(host, port, 400);
+        report.messages.push(format!(
+            "Launched Zen Browser and verified Marionette at {host}:{port}."
+        ));
+    }
+
+    Ok(report)
+}
+
+pub fn print_init_report(report: &InitReport) {
+    println!("Platform:             {}", report.platform);
+    println!("Action:               {}", report.action);
+    println!("Configured:           {}", if report.configured { "yes" } else { "no" });
+    println!(
+        "Marionette reachable: {} ({})",
+        if report.marionette_reachable { "yes" } else { "no" },
+        report.endpoint
+    );
+    if let Some(ref src) = report.source_path {
+        println!("Source:               {src}");
+    }
+    if let Some(ref tgt) = report.target_path {
+        println!("Target:               {tgt}");
+    }
+    if report.changes > 0 {
+        println!("Changes:              {}", report.changes);
+    }
+    for msg in &report.messages {
+        println!("  - {msg}");
+    }
+}
+
+pub fn launch_zen(
+    bin_override: Option<&str>,
+    host: &str,
+    port: u16,
+    wait_secs: Option<u64>,
+) -> Result<String> {
+    let mut cmd = build_launch_command(bin_override)?;
+    cmd.env("MOZ_REMOTE_ALLOW_SYSTEM_ACCESS", "1")
+        .arg("--marionette")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    let description = format!("{cmd:?}");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Detach into its own session so closing the caller shell does not kill Zen.
+        unsafe {
+            cmd.pre_exec(|| {
+                let _ = libc_setsid();
+                Ok(())
+            });
+        }
+    }
+
+    cmd.spawn()
+        .with_context(|| format!("failed to launch Zen Browser ({description})"))?;
+
+    if let Some(secs) = wait_secs {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < deadline {
+            if is_reachable(host, port, 300) {
+                return Ok(description);
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+        bail!(
+            "Zen Browser was launched ({description}), but Marionette did not become reachable at {host}:{port} within {secs}s."
+        );
+    }
+
+    Ok(description)
+}
+
+#[cfg(unix)]
+unsafe fn libc_setsid() -> i32 {
+    extern "C" {
+        fn setsid() -> i32;
+    }
+    setsid()
+}
+
+// ---------------------------------------------------------------------------
+// Desktop entry patching helpers (Linux, unit-tested on all platforms)
+// ---------------------------------------------------------------------------
+
+/// Return true if every non-profile-manager `Exec=` line already includes
+/// both `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1` and `--marionette`.
+#[allow(dead_code)]
+pub fn is_desktop_patched(content: &str) -> bool {
+    let mut saw_target = false;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Exec=") {
+            if is_profile_manager_exec(rest) {
+                continue;
+            }
+            saw_target = true;
+            if !rest.contains("MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1") || !rest.contains("--marionette") {
+                return false;
+            }
+        }
+    }
+    saw_target
+}
+
+fn is_profile_manager_exec(exec_value: &str) -> bool {
+    exec_value
+        .split_whitespace()
+        .any(|tok| tok.eq_ignore_ascii_case("--profilemanager") || tok == "-P")
+}
+
+/// Patch a `.desktop` file's `Exec=` lines so Zen Browser starts with
+/// `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1` and `--marionette`.
+///
+/// Idempotent: re-running on already-patched content produces 0 changes.
+/// Leaves `--ProfileManager` / `-P` actions untouched.
+/// Supports both native binaries and `flatpak run ...`.
+#[allow(dead_code)]
+pub fn patch_desktop_content(content: &str) -> (String, usize) {
+    let ends_with_newline = content.ends_with('\n');
+    let mut changes = 0usize;
+    let mut out_lines: Vec<String> = Vec::new();
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if let Some(exec_val) = trimmed.strip_prefix("Exec=") {
+            if is_profile_manager_exec(exec_val) {
+                out_lines.push(line.to_string());
+                continue;
+            }
+            let patched_val = patch_exec_value(exec_val);
+            if patched_val != exec_val {
+                changes += 1;
+                out_lines.push(format!("Exec={patched_val}"));
+            } else {
+                out_lines.push(line.to_string());
+            }
+        } else {
+            out_lines.push(line.to_string());
+        }
+    }
+
+    let mut out = out_lines.join("\n");
+    if ends_with_newline {
+        out.push('\n');
+    }
+    (out, changes)
+}
+
+fn patch_exec_value(exec_val: &str) -> String {
+    let mut val = exec_val.trim().to_string();
+    let is_flatpak = val.contains("flatpak ") && val.contains(" run ");
+
+    if is_flatpak {
+        if !val.contains("MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1") {
+            if let Some(pos) = val.find(" run ") {
+                let insert_at = pos + " run ".len();
+                val.insert_str(insert_at, "--env=MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 ");
+            }
+        }
+        if !val.contains("--marionette") {
+            val = insert_before_field_code(&val, "--marionette");
+        }
+        return val;
+    }
+
+    if !val.contains("MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1") {
+        if let Some(rest) = val.strip_prefix("env ") {
+            val = format!("env MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 {rest}");
+        } else {
+            val = format!("env MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 {val}");
+        }
+    }
+
+    if !val.contains("--marionette") {
+        val = insert_before_field_code(&val, "--marionette");
+    }
+
+    val
+}
+
+fn insert_before_field_code(exec_val: &str, flag: &str) -> String {
+    let parts: Vec<&str> = exec_val.split_whitespace().collect();
+    if let Some(idx) = parts.iter().position(|p| p.starts_with('%')) {
+        let mut new_parts = Vec::with_capacity(parts.len() + 1);
+        new_parts.extend_from_slice(&parts[..idx]);
+        new_parts.push(flag);
+        new_parts.extend_from_slice(&parts[idx..]);
+        new_parts.join(" ")
+    } else {
+        format!("{exec_val} {flag}")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Linux implementation
+// ---------------------------------------------------------------------------
+
+#[cfg(target_os = "linux")]
+fn linux_home() -> Result<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow!("HOME environment variable is not set"))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_applications_dir() -> Result<PathBuf> {
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        if !xdg.is_empty() {
+            return Ok(PathBuf::from(xdg).join("applications"));
+        }
+    }
+    Ok(linux_home()?.join(".local/share/applications"))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_candidate_sources() -> Vec<PathBuf> {
+    let mut candidates = vec![
+        PathBuf::from("/usr/share/applications/zen.desktop"),
+        PathBuf::from("/usr/share/applications/zen-browser.desktop"),
+        PathBuf::from("/usr/local/share/applications/zen.desktop"),
+        PathBuf::from("/var/lib/flatpak/exports/share/applications/app.zen_browser.zen.desktop"),
+    ];
+    if let Ok(home) = linux_home() {
+        candidates.push(home.join(".local/share/flatpak/exports/share/applications/app.zen_browser.zen.desktop"));
+    }
+    candidates
+}
+
+#[cfg(target_os = "linux")]
+fn linux_find_desktop_files() -> Result<(Option<PathBuf>, Option<PathBuf>)> {
+    let user_apps = linux_applications_dir()?;
+    let sources = linux_candidate_sources();
+
+    // Prefer an existing source file paired with its corresponding user override path.
+    for src in &sources {
+        if src.exists() {
+            let file_name = src.file_name().unwrap();
+            return Ok((Some(src.clone()), Some(user_apps.join(file_name))));
+        }
+    }
+
+    // Fall back to checking whether a user override already exists on its own.
+    for name in ["zen.desktop", "zen-browser.desktop", "app.zen_browser.zen.desktop"] {
+        let user_path = user_apps.join(name);
+        if user_path.exists() {
+            return Ok((None, Some(user_path)));
+        }
+    }
+
+    Ok((None, None))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_refresh_desktop_caches(apps_dir: &Path, messages: &mut Vec<String>) {
+    if let Ok(status) = Command::new("update-desktop-database")
+        .arg(apps_dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+    {
+        if status.success() {
+            messages.push("Refreshed desktop database (update-desktop-database).".to_string());
+        }
+    }
+
+    if let Ok(status) = Command::new("kbuildsycoca6")
+        .arg("--noincremental")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+    {
+        if status.success() {
+            messages.push("Refreshed KDE cache (kbuildsycoca6).".to_string());
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn platform_init(opts: InitOptions, host: &str, port: u16, reachable: bool) -> Result<InitReport> {
+    let endpoint = format!("{host}:{port}");
+    let (source_opt, target_opt) = linux_find_desktop_files()?;
+
+    let mut report = InitReport {
+        platform: "linux",
+        action: if opts.uninstall {
+            "uninstall"
+        } else if opts.check {
+            "check"
+        } else if opts.dry_run {
+            "dry-run"
+        } else {
+            "install"
+        },
+        configured: false,
+        marionette_reachable: reachable,
+        endpoint,
+        target_path: target_opt.as_ref().map(|p| p.display().to_string()),
+        source_path: source_opt.as_ref().map(|p| p.display().to_string()),
+        changes: 0,
+        messages: Vec::new(),
+        launched: false,
+    };
+
+    let target_path = match target_opt {
+        Some(p) => p,
+        None => {
+            report.messages.push(
+                "No Zen Browser .desktop file found. You can still launch Zen with `zenctl launch`."
+                    .to_string(),
+            );
+            return Ok(report);
+        }
+    };
+
+    if opts.check {
+        let check_path = if target_path.exists() {
+            &target_path
+        } else if let Some(ref src) = source_opt {
+            src
+        } else {
+            return Ok(report);
+        };
+        let content = std::fs::read_to_string(check_path)
+            .with_context(|| format!("failed to read {}", check_path.display()))?;
+        report.configured = is_desktop_patched(&content);
+        if report.configured {
+            report.messages.push(format!(
+                "Desktop launcher is configured: {}",
+                check_path.display()
+            ));
+        } else {
+            report.messages.push(format!(
+                "Desktop launcher is NOT configured: {} (run `zenctl init`).",
+                check_path.display()
+            ));
+        }
+        return Ok(report);
+    }
+
+    if opts.uninstall {
+        if target_path.exists() {
+            if source_opt.is_some() {
+                if opts.dry_run {
+                    report.messages.push(format!(
+                        "Would remove user override: {}",
+                        target_path.display()
+                    ));
+                } else {
+                    std::fs::remove_file(&target_path)
+                        .with_context(|| format!("failed to remove {}", target_path.display()))?;
+                    report.messages.push(format!(
+                        "Removed user override: {}",
+                        target_path.display()
+                    ));
+                    if let Some(parent) = target_path.parent() {
+                        linux_refresh_desktop_caches(parent, &mut report.messages);
+                    }
+                }
+                report.changes = 1;
+            } else {
+                report.messages.push(format!(
+                    "Kept {} because no system source desktop file exists.",
+                    target_path.display()
+                ));
+            }
+        } else {
+            report
+                .messages
+                .push("No user desktop override to remove.".to_string());
+        }
+        return Ok(report);
+    }
+
+    // Install / update override
+    let read_from = if let Some(ref src) = source_opt {
+        if target_path.exists() {
+            let existing = std::fs::read_to_string(&target_path).unwrap_or_default();
+            if is_desktop_patched(&existing) {
+                target_path.as_path()
+            } else {
+                src.as_path()
+            }
+        } else {
+            src.as_path()
+        }
+    } else {
+        target_path.as_path()
+    };
+
+    let original = std::fs::read_to_string(read_from)
+        .with_context(|| format!("failed to read {}", read_from.display()))?;
+    let (patched, changes) = patch_desktop_content(&original);
+    let already_installed = target_path.exists()
+        && std::fs::read_to_string(&target_path)
+            .map(|s| s == patched)
+            .unwrap_or(false);
+
+    if already_installed {
+        report.configured = true;
+        report.changes = 0;
+        report.messages.push(format!(
+            "Desktop launcher already up to date: {}",
+            target_path.display()
+        ));
+        return Ok(report);
+    }
+
+    report.changes = changes.max(1);
+    if opts.dry_run {
+        report.configured = is_desktop_patched(&patched);
+        report.messages.push(format!(
+            "Would write {} ({} Exec= line(s) patched).",
+            target_path.display(),
+            changes
+        ));
+        return Ok(report);
+    }
+
+    if let Some(parent) = target_path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    std::fs::write(&target_path, &patched)
+        .with_context(|| format!("failed to write {}", target_path.display()))?;
+    report.configured = is_desktop_patched(&patched);
+    report.messages.push(format!(
+        "Wrote {} ({} Exec= line(s) patched).",
+        target_path.display(),
+        changes
+    ));
+    if let Some(parent) = target_path.parent() {
+        linux_refresh_desktop_caches(parent, &mut report.messages);
+    }
+    if !reachable {
+        report.messages.push(
+            "Restart Zen Browser (or run `zenctl launch --wait 10`) to activate Marionette."
+                .to_string(),
+        );
+    }
+    Ok(report)
+}
+
+#[cfg(target_os = "linux")]
+fn build_launch_command(bin_override: Option<&str>) -> Result<Command> {
+    if let Some(bin) = bin_override {
+        return Ok(Command::new(bin));
+    }
+    for candidate in [
+        "/opt/zen-browser-bin/zen-bin",
+        "/usr/bin/zen-browser",
+        "/usr/bin/zen",
+    ] {
+        if Path::new(candidate).exists() {
+            return Ok(Command::new(candidate));
+        }
+    }
+    // Check Flatpak fallback
+    if let Ok(status) = Command::new("flatpak")
+        .args(["info", "app.zen_browser.zen"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+    {
+        if status.success() {
+            let mut cmd = Command::new("flatpak");
+            cmd.args(["run", "--env=MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1", "app.zen_browser.zen"]);
+            return Ok(cmd);
+        }
+    }
+    Err(anyhow!(
+        "Could not locate Zen Browser executable. Pass --bin <PATH> to `zenctl launch`."
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Windows implementation
+// ---------------------------------------------------------------------------
+
+#[cfg(target_os = "windows")]
+fn windows_find_zen_exe() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+        if let Some(base) = std::env::var_os(var) {
+            let base = PathBuf::from(base);
+            candidates.push(base.join("Zen Browser").join("zen.exe"));
+            candidates.push(base.join("zen").join("zen.exe"));
+        }
+    }
+    candidates.into_iter().find(|p| p.exists())
+}
+
+#[cfg(target_os = "windows")]
+fn platform_init(opts: InitOptions, host: &str, port: u16, reachable: bool) -> Result<InitReport> {
+    let endpoint = format!("{host}:{port}");
+    let exe = windows_find_zen_exe();
+    let mut report = InitReport {
+        platform: "windows",
+        action: if opts.uninstall {
+            "uninstall"
+        } else if opts.check {
+            "check"
+        } else if opts.dry_run {
+            "dry-run"
+        } else {
+            "install"
+        },
+        configured: false,
+        marionette_reachable: reachable,
+        endpoint,
+        target_path: None,
+        source_path: exe.as_ref().map(|p| p.display().to_string()),
+        changes: 0,
+        messages: Vec::new(),
+        launched: false,
+    };
+
+    if opts.check {
+        let env_set = std::env::var("MOZ_REMOTE_ALLOW_SYSTEM_ACCESS")
+            .map(|v| v == "1")
+            .unwrap_or(false);
+        let out = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "[Environment]::GetEnvironmentVariable('MOZ_REMOTE_ALLOW_SYSTEM_ACCESS','User')",
+            ])
+            .output();
+        let user_env_set = out
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
+            .unwrap_or(false);
+        report.configured = env_set || user_env_set;
+        report.messages.push(format!(
+            "User env MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1: {}",
+            if user_env_set { "set" } else { "not set" }
+        ));
+        return Ok(report);
+    }
+
+    if opts.dry_run {
+        report.messages.push(if opts.uninstall {
+            "Would remove user env MOZ_REMOTE_ALLOW_SYSTEM_ACCESS and strip --marionette from Zen shortcuts.".to_string()
+        } else {
+            "Would set user env MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 and add --marionette to Zen shortcuts.".to_string()
+        });
+        return Ok(report);
+    }
+
+    let ps_script = if opts.uninstall {
+        r#"
+[Environment]::SetEnvironmentVariable('MOZ_REMOTE_ALLOW_SYSTEM_ACCESS', $null, 'User')
+$ws = New-Object -ComObject WScript.Shell
+$dirs = @(
+  "$env:APPDATA\Microsoft\Windows\Start Menu\Programs",
+  "$env:USERPROFILE\Desktop",
+  "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
+)
+$count = 0
+foreach ($d in $dirs) {
+  if (Test-Path $d) {
+    Get-ChildItem -Path $d -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+      $sc = $ws.CreateShortcut($_.FullName)
+      if ($sc.TargetPath -match 'zen\.exe$' -and $sc.Arguments -match '--marionette') {
+        $sc.Arguments = ($sc.Arguments -replace '\s*--marionette\s*', ' ').Trim()
+        $sc.Save()
+        $count++
+      }
+    }
+  }
+}
+Write-Output "SHORTCUTS=$count"
+"#
+    } else {
+        r#"
+[Environment]::SetEnvironmentVariable('MOZ_REMOTE_ALLOW_SYSTEM_ACCESS', '1', 'User')
+$ws = New-Object -ComObject WScript.Shell
+$dirs = @(
+  "$env:APPDATA\Microsoft\Windows\Start Menu\Programs",
+  "$env:USERPROFILE\Desktop",
+  "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
+)
+$count = 0
+foreach ($d in $dirs) {
+  if (Test-Path $d) {
+    Get-ChildItem -Path $d -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+      $sc = $ws.CreateShortcut($_.FullName)
+      if ($sc.TargetPath -match 'zen\.exe$' -and $sc.Arguments -notmatch '--marionette') {
+        $sc.Arguments = ("--marionette " + $sc.Arguments).Trim()
+        $sc.Save()
+        $count++
+      }
+    }
+  }
+}
+Write-Output "SHORTCUTS=$count"
+"#
+    };
+
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-Command", ps_script])
+        .output()
+        .context("failed to run PowerShell to configure Windows environment/shortcuts")?;
+
+    if !output.status.success() {
+        bail!(
+            "PowerShell setup failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let updated = stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("SHORTCUTS="))
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    report.changes = updated + 1;
+    report.configured = !opts.uninstall;
+    report.messages.push(if opts.uninstall {
+        format!("Removed MOZ_REMOTE_ALLOW_SYSTEM_ACCESS and updated {updated} shortcut(s).")
+    } else {
+        format!("Set MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 (User) and updated {updated} shortcut(s).")
+    });
+    if !opts.uninstall && !reachable {
+        report
+            .messages
+            .push("Restart Zen Browser to activate Marionette.".to_string());
+    }
+    Ok(report)
+}
+
+#[cfg(target_os = "windows")]
+fn build_launch_command(bin_override: Option<&str>) -> Result<Command> {
+    if let Some(bin) = bin_override {
+        return Ok(Command::new(bin));
+    }
+    if let Some(exe) = windows_find_zen_exe() {
+        return Ok(Command::new(exe));
+    }
+    Err(anyhow!(
+        "Could not locate zen.exe. Pass --bin <PATH> to `zenctl launch`."
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// macOS implementation
+// ---------------------------------------------------------------------------
+
+#[cfg(target_os = "macos")]
+fn macos_find_zen_bin() -> Option<PathBuf> {
+    let mut roots = vec![PathBuf::from("/Applications")];
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.push(PathBuf::from(home).join("Applications"));
+    }
+    for root in roots {
+        for app in ["Zen Browser.app", "Zen.app"] {
+            let bin = root.join(app).join("Contents/MacOS/zen");
+            if bin.exists() {
+                return Some(bin);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn macos_launch_agent_path() -> Result<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow!("HOME environment variable is not set"))?;
+    Ok(home.join("Library/LaunchAgents/io.zenctl.marionette-env.plist"))
+}
+
+#[cfg(target_os = "macos")]
+fn macos_wrapper_path() -> Result<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow!("HOME environment variable is not set"))?;
+    Ok(home.join(".local/bin/zen-marionette"))
+}
+
+#[cfg(target_os = "macos")]
+fn platform_init(opts: InitOptions, host: &str, port: u16, reachable: bool) -> Result<InitReport> {
+    let endpoint = format!("{host}:{port}");
+    let plist_path = macos_launch_agent_path()?;
+    let wrapper_path = macos_wrapper_path()?;
+    let zen_bin = macos_find_zen_bin();
+
+    let mut report = InitReport {
+        platform: "macos",
+        action: if opts.uninstall {
+            "uninstall"
+        } else if opts.check {
+            "check"
+        } else if opts.dry_run {
+            "dry-run"
+        } else {
+            "install"
+        },
+        configured: false,
+        marionette_reachable: reachable,
+        endpoint,
+        target_path: Some(plist_path.display().to_string()),
+        source_path: zen_bin.as_ref().map(|p| p.display().to_string()),
+        changes: 0,
+        messages: Vec::new(),
+        launched: false,
+    };
+
+    if opts.check {
+        report.configured = plist_path.exists() && wrapper_path.exists();
+        report.messages.push(format!(
+            "LaunchAgent: {} ({})",
+            plist_path.display(),
+            if plist_path.exists() { "present" } else { "missing" }
+        ));
+        report.messages.push(format!(
+            "Wrapper: {} ({})",
+            wrapper_path.display(),
+            if wrapper_path.exists() { "present" } else { "missing" }
+        ));
+        return Ok(report);
+    }
+
+    if opts.uninstall {
+        if opts.dry_run {
+            report.messages.push(format!(
+                "Would remove {} and {}.",
+                plist_path.display(),
+                wrapper_path.display()
+            ));
+            return Ok(report);
+        }
+        let _ = Command::new("launchctl")
+            .args(["unsetenv", "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS"])
+            .status();
+        if plist_path.exists() {
+            std::fs::remove_file(&plist_path)?;
+            report.changes += 1;
+        }
+        if wrapper_path.exists() {
+            std::fs::remove_file(&wrapper_path)?;
+            report.changes += 1;
+        }
+        report
+            .messages
+            .push("Removed LaunchAgent and wrapper script.".to_string());
+        return Ok(report);
+    }
+
+    let plist_content = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>io.zenctl.marionette-env</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/launchctl</string>
+    <string>setenv</string>
+    <string>MOZ_REMOTE_ALLOW_SYSTEM_ACCESS</string>
+    <string>1</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>
+"#;
+
+    let bin_str = zen_bin
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "/Applications/Zen Browser.app/Contents/MacOS/zen".to_string());
+    let wrapper_content = format!(
+        "#!/bin/sh\nexport MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1\nexec \"{bin_str}\" --marionette \"$@\"\n"
+    );
+
+    if opts.dry_run {
+        report.configured = true;
+        report.changes = 2;
+        report.messages.push(format!(
+            "Would write {} and {}.",
+            plist_path.display(),
+            wrapper_path.display()
+        ));
+        return Ok(report);
+    }
+
+    if let Some(parent) = plist_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&plist_path, plist_content)?;
+    if let Some(parent) = wrapper_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&wrapper_path, wrapper_content)?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&wrapper_path)?.permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&wrapper_path, perms)?;
+    }
+    let _ = Command::new("launchctl")
+        .args(["setenv", "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS", "1"])
+        .status();
+
+    report.configured = true;
+    report.changes = 2;
+    report.messages.push(format!(
+        "Installed LaunchAgent ({}) and wrapper ({}).",
+        plist_path.display(),
+        wrapper_path.display()
+    ));
+    report.messages.push(
+        "Use `zenctl launch` or `~/.local/bin/zen-marionette` to start Zen with Marionette."
+            .to_string(),
+    );
+    Ok(report)
+}
+
+#[cfg(target_os = "macos")]
+fn build_launch_command(bin_override: Option<&str>) -> Result<Command> {
+    if let Some(bin) = bin_override {
+        return Ok(Command::new(bin));
+    }
+    if let Some(bin) = macos_find_zen_bin() {
+        return Ok(Command::new(bin));
+    }
+    Err(anyhow!(
+        "Could not locate Zen Browser.app. Pass --bin <PATH> to `zenctl launch`."
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patches_native_desktop_and_skips_profile_manager() {
+        let sample = "\
+[Desktop Entry]
+Name=Zen Browser
+Exec=/opt/zen-browser-bin/zen-bin %u
+Actions=new-window;new-blank-window;new-private-window;profilemanager;
+
+[Desktop Action new-window]
+Exec=/opt/zen-browser-bin/zen-bin %u
+
+[Desktop Action new-blank-window]
+Exec=/opt/zen-browser-bin/zen-bin --blank-window %u
+
+[Desktop Action new-private-window]
+Exec=/opt/zen-browser-bin/zen-bin --private-window %u
+
+[Desktop Action profilemanager]
+Exec=/opt/zen-browser-bin/zen-bin --ProfileManager %u
+";
+        assert!(!is_desktop_patched(sample));
+        let (patched, changes) = patch_desktop_content(sample);
+        assert_eq!(changes, 4);
+        assert!(is_desktop_patched(&patched));
+        assert!(patched.contains(
+            "Exec=env MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 /opt/zen-browser-bin/zen-bin --marionette %u"
+        ));
+        assert!(patched.contains(
+            "Exec=env MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 /opt/zen-browser-bin/zen-bin --blank-window --marionette %u"
+        ));
+        assert!(patched.contains(
+            "Exec=env MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 /opt/zen-browser-bin/zen-bin --private-window --marionette %u"
+        ));
+        assert!(patched.contains("Exec=/opt/zen-browser-bin/zen-bin --ProfileManager %u"));
+
+        // Idempotency check
+        let (patched2, changes2) = patch_desktop_content(&patched);
+        assert_eq!(changes2, 0);
+        assert_eq!(patched2, patched);
+    }
+
+    #[test]
+    fn detects_existing_marionette_flag_without_duplicating() {
+        let already = "\
+[Desktop Entry]
+Exec=env MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 /opt/zen-browser-bin/zen-bin --marionette %u
+";
+        assert!(is_desktop_patched(already));
+        let (out, changes) = patch_desktop_content(already);
+        assert_eq!(changes, 0);
+        assert_eq!(out, already);
+    }
+
+    #[test]
+    fn patches_flatpak_exec_entry() {
+        let sample = "\
+[Desktop Entry]
+Exec=/usr/bin/flatpak run --branch=stable --command=zen app.zen_browser.zen @@u %u @@
+";
+        let (patched, changes) = patch_desktop_content(sample);
+        assert_eq!(changes, 1);
+        assert!(is_desktop_patched(&patched));
+        assert!(patched.contains("--env=MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1"));
+        assert!(patched.contains("--marionette"));
+
+        let (patched2, changes2) = patch_desktop_content(&patched);
+        assert_eq!(changes2, 0);
+        assert_eq!(patched2, patched);
+    }
+
+    #[test]
+    fn patches_old_marionette_only_entry_by_adding_env() {
+        let sample = "\
+[Desktop Entry]
+Exec=/opt/zen-browser-bin/zen-bin --marionette %u
+";
+        assert!(!is_desktop_patched(sample));
+        let (patched, changes) = patch_desktop_content(sample);
+        assert_eq!(changes, 1);
+        assert!(is_desktop_patched(&patched));
+        assert_eq!(patched.matches("--marionette").count(), 1);
+        assert!(patched.contains("env MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1"));
+    }
+}
