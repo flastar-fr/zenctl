@@ -63,26 +63,68 @@ function broadcast() {
 }
 
 async function loadPrefs() {
+  const keys = ["model", "mode", "includeTabContext"];
+  let saved = {};
   try {
-    const saved = await browser.storage.local.get(["model", "mode", "includeTabContext"]);
-    if (typeof saved.model === "string" && saved.model.trim()) state.model = saved.model;
-    if (typeof saved.mode === "string" && ["auto", "accept-edits", "plan"].includes(saved.mode)) {
-      state.mode = saved.mode;
-    }
-    if (typeof saved.includeTabContext === "boolean") {
-      state.includeTabContext = saved.includeTabContext;
+    if (browser.storage.sync) {
+      saved = (await browser.storage.sync.get(keys)) || {};
     }
   } catch (_) {}
+  try {
+    const localSaved = (await browser.storage.local.get(keys)) || {};
+    for (const key of keys) {
+      if (saved[key] === undefined && localSaved[key] !== undefined) {
+        saved[key] = localSaved[key];
+      }
+    }
+  } catch (_) {}
+  if (typeof saved.model === "string" && saved.model.trim()) state.model = saved.model;
+  if (typeof saved.mode === "string" && ["auto", "accept-edits", "plan"].includes(saved.mode)) {
+    state.mode = saved.mode;
+  }
+  if (typeof saved.includeTabContext === "boolean") {
+    state.includeTabContext = saved.includeTabContext;
+  }
 }
 
 async function savePrefs() {
+  const prefs = {
+    model: state.model,
+    mode: state.mode,
+    includeTabContext: state.includeTabContext,
+  };
   try {
-    await browser.storage.local.set({
-      model: state.model,
-      mode: state.mode,
-      includeTabContext: state.includeTabContext,
-    });
+    if (browser.storage.sync) {
+      await browser.storage.sync.set(prefs);
+    }
   } catch (_) {}
+  try {
+    await browser.storage.local.set(prefs);
+  } catch (_) {}
+}
+
+if (browser.storage && browser.storage.onChanged) {
+  browser.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== "sync") return;
+    let updated = false;
+    if (changes.model && typeof changes.model.newValue === "string" && changes.model.newValue.trim()) {
+      state.model = changes.model.newValue;
+      updated = true;
+    }
+    if (
+      changes.mode &&
+      typeof changes.mode.newValue === "string" &&
+      ["auto", "accept-edits", "plan"].includes(changes.mode.newValue)
+    ) {
+      state.mode = changes.mode.newValue;
+      updated = true;
+    }
+    if (changes.includeTabContext && typeof changes.includeTabContext.newValue === "boolean") {
+      state.includeTabContext = changes.includeTabContext.newValue;
+      updated = true;
+    }
+    if (updated) broadcast();
+  });
 }
 
 function ensurePort() {
@@ -320,9 +362,7 @@ async function captureActiveTabContext() {
     };
     if (tab.id !== undefined && tab.url && !/^(about:|moz-extension:|chrome:)/.test(tab.url)) {
       try {
-        const res = await browser.tabs.executeScript(tab.id, {
-          code: "String(window.getSelection ? window.getSelection() : '')",
-        });
+        const res = await browser.tabs.executeScript(tab.id, { file: "selection.js" });
         if (Array.isArray(res) && typeof res[0] === "string" && res[0].trim()) {
           ctx.selection = res[0].trim().slice(0, 4000);
         }

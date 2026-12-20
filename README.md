@@ -70,8 +70,9 @@ The repo includes the **Zenctl AI** WebExtension under `extension/` that talks t
 
 - **Quick popup**: `Alt+Shift+Z`
 - **Persistent sidebar**: `Alt+Shift+S`
-- **Defaults**: `agy --model gemini-helium-medium --mode auto` (model, mode `auto`/`accept-edits`/`plan`, and active-tab context toggle are all changeable in the UI).
+- **Defaults**: `agy --model gemini-helium-medium --mode auto` (model, mode `auto`/`accept-edits`/`plan`, and active-tab context toggle are all changeable in the UI and synced via `browser.storage.sync` with `local` fallback).
 - **Quick actions**: workspace switching pills and one-click unload of inactive workspaces without invoking the LLM.
+- **AMO-ready**: declares `data_collection_permissions`, uses static script injection (`selection.js`), and keeps `manifest.json` version synced in CI. Checked with `addons-linter`.
 
 `zenctl init` automatically installs the Native Messaging manifest (`io.zenctl.host`) on Linux, macOS, and Windows.
 

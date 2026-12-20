@@ -97,8 +97,16 @@ jobs:
 
           NEW_V=$(grep '^version =' Cargo.toml | cut -d '"' -f 2)
 
+          NEW_V="$NEW_V" python3 -c '
+          import json, os, pathlib
+          p = pathlib.Path("extension/manifest.json")
+          data = json.loads(p.read_text(encoding="utf-8"))
+          data["version"] = os.environ["NEW_V"]
+          p.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          '
+
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
-          git add Cargo.toml Cargo.lock
+          git add Cargo.toml Cargo.lock extension/manifest.json
           git commit -m "chore: bump version to $NEW_V [skip ci]"
           git push
