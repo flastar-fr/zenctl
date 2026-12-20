@@ -211,6 +211,9 @@ pub enum Command {
         #[arg(long = "arg")]
         args: Vec<String>,
     },
+
+    /// Run as a WebExtensions Native Messaging host (invoked automatically by Zen Browser)
+    NativeHost,
 }
 
 #[derive(Debug, Subcommand)]

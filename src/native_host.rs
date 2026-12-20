@@ -1,0 +1,964 @@
+use crate::js::JS_HELPERS;
+use crate::marionette::{is_reachable, MarionetteClient};
+use anyhow::{Context, Result};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+pub const DEFAULT_MODEL: &str = "gemini-helium-medium";
+pub const DEFAULT_MODE: &str = "auto";
+const MAX_NATIVE_MSG_BYTES: usize = 16 * 1024 * 1024;
+const MAX_TOOL_OUTPUT_BYTES: usize = 16 * 1024;
+
+const SYSTEM_PROMPT_PREFIX: &str = r#"You are Zenctl AI, an assistant embedded directly inside Zen Browser.
+You control the user's Zen Browser instance using the `zenctl` CLI via your `run_command` tool.
+Always prefer `zenctl --json ...` when inspecting state, and reply concisely in the user's language (French if the user writes in French).
+
+Quick reference:
+- `zenctl --json status`
+- `zenctl --json workspaces`
+- `zenctl --json tabs [--ws WS] [--folder FOLDER] [--pinned] [--unloaded] [--active] [--search TEXT]`
+- `zenctl --json folders [--ws WS]`
+- `zenctl switch-ws <WS>` | `zenctl unload-ws <WS | --other>`
+- `zenctl open <URL...> [--ws WS] [--folder FOLDER] [--bg] [--pin]`
+- `zenctl close [<TAB_ID...> | --match TEXT] [--ws WS] [--folder FOLDER] [--dry-run]`
+- `zenctl activate <TAB_ID>` | `zenctl move <TAB_ID...> --to <WS>`
+- `zenctl pin <TAB_ID...> | unpin <TAB_ID...> | reload <TAB_ID...> [--bypass-cache] | unload <TAB_ID...>`
+- `zenctl folder create <NAME> [TAB_ID...] [--ws WS] [--parent FOLDER] [--icon EMOJI|URL] [--collapsed]`
+- `zenctl folder add <FOLDER> <TAB_ID...>` | `zenctl folder remove <TAB_ID...> [--unpin]`
+- `zenctl folder rename <FOLDER> <NEW_NAME>` | `zenctl folder icon <FOLDER> [<EMOJI|URL> | --clear]`
+- `zenctl folder move <FOLDER> --to <WS>`
+- `zenctl folder collapse [<FOLDER> | --all]` | `zenctl folder expand [<FOLDER> | --all]`
+- `zenctl folder unload <FOLDER>` | `zenctl folder delete <FOLDER> [--keep-tabs]`
+- `zenctl eval '<JS body returning JSON>' [--arg <JSON>...]` (privileged chrome JS)
+
+Safety rules:
+- Use `zenctl close --dry-run` before bulk closures unless the user explicitly listed exact tabs.
+- Remember `zenctl folder delete <FOLDER>` closes tabs inside unless `--keep-tabs` is passed.
+- Do not modify files outside what the user asked."#;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ModelOption {
+    pub id: String,
+    pub label: String,
+}
+
+struct ActiveRun {
+    run_id: String,
+    child: Arc<Mutex<Option<Child>>>,
+}
+
+/// Read one WebExtensions Native Messaging frame: 4-byte LE u32 length + UTF-8 JSON.
+/// Returns `Ok(None)` cleanly on EOF.
+pub fn read_native_message<R: Read>(reader: &mut R) -> io::Result<Option<Value>> {
+    let mut len_buf = [0u8; 4];
+    match reader.read_exact(&mut len_buf) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+
+    let len = u32::from_le_bytes(len_buf) as usize;
+    if len == 0 {
+        return Ok(None);
+    }
+    if len > MAX_NATIVE_MSG_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("native message exceeds max size ({len} bytes)"),
+        ));
+    }
+
+    let mut payload = vec![0u8; len];
+    reader.read_exact(&mut payload)?;
+    let val: Value = serde_json::from_slice(&payload)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    Ok(Some(val))
+}
+
+/// Write one WebExtensions Native Messaging frame: 4-byte LE u32 length + UTF-8 JSON.
+pub fn write_native_message<W: Write>(writer: &mut W, value: &Value) -> io::Result<()> {
+    let payload = serde_json::to_vec(value)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    if payload.len() > u32::MAX as usize {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "native message payload too large",
+        ));
+    }
+    let len = (payload.len() as u32).to_le_bytes();
+    writer.write_all(&len)?;
+    writer.write_all(&payload)?;
+    writer.flush()?;
+    Ok(())
+}
+
+fn send_msg(out: &Arc<Mutex<io::Stdout>>, value: Value) {
+    if let Ok(mut stdout) = out.lock() {
+        let _ = write_native_message(&mut *stdout, &value);
+    }
+}
+
+/// Strip ANSI escape sequences (CSI sequences like ESC [ ... m / K / etc.).
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            if let Some(&'[') = chars.peek() {
+                chars.next();
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+                continue;
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Parse `agy models` stdout (cleaning `\r` spinners and ANSI escape codes).
+pub fn parse_agy_models(raw: &str) -> Vec<ModelOption> {
+    let mut models = Vec::new();
+    for line in raw.lines() {
+        // Spinner frames overwrite via '\r'; keep only the final segment.
+        let segment = line.rsplit('\r').next().unwrap_or(line);
+        let clean = strip_ansi(segment);
+        let trimmed = clean.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.contains("fetching available models") {
+            continue;
+        }
+        // Expected format: "<id><2+ spaces or tab><label>"
+        let mut parts = trimmed.splitn(2, |c: char| c.is_whitespace());
+        let Some(id) = parts.next() else {
+            continue;
+        };
+        if id.is_empty()
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            continue;
+        }
+        let label = parts
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id);
+        if !models.iter().any(|m: &ModelOption| m.id == id) {
+            models.push(ModelOption {
+                id: id.to_string(),
+                label: label.to_string(),
+            });
+        }
+    }
+    models
+}
+
+fn fallback_models() -> Vec<ModelOption> {
+    vec![
+        ModelOption {
+            id: "gemini-helium-medium".to_string(),
+            label: "Gemini Helium (Medium)".to_string(),
+        },
+        ModelOption {
+            id: "gemini-helium-high".to_string(),
+            label: "Gemini Helium (High)".to_string(),
+        },
+        ModelOption {
+            id: "gemini-helium-low".to_string(),
+            label: "Gemini Helium (Low)".to_string(),
+        },
+        ModelOption {
+            id: "gemini-4-neon-medium".to_string(),
+            label: "Gemini Neon (Medium)".to_string(),
+        },
+        ModelOption {
+            id: "gemini-4-neon-high".to_string(),
+            label: "Gemini Neon (High)".to_string(),
+        },
+        ModelOption {
+            id: "gemini-4-carbon-medium".to_string(),
+            label: "Gemini Carbon (Medium)".to_string(),
+        },
+        ModelOption {
+            id: "claude-sonnet-5-5-medium".to_string(),
+            label: "Claude Sonnet 5.5 (Medium)".to_string(),
+        },
+        ModelOption {
+            id: "claude-opus-5-5-medium".to_string(),
+            label: "Claude Opus 5.5 (Medium)".to_string(),
+        },
+    ]
+}
+
+fn build_child_path() -> String {
+    let mut entries: Vec<String> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            entries.push(dir.display().to_string());
+        }
+    }
+    if let Ok(existing) = std::env::var("PATH") {
+        if !existing.is_empty() {
+            entries.push(existing);
+        }
+    }
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    entries.join(sep)
+}
+
+fn agy_bin() -> &'static str {
+    "agy"
+}
+
+fn check_agy_version() -> Option<String> {
+    let output = Command::new(agy_bin())
+        .arg("--version")
+        .env("PATH", build_child_path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let ver = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if ver.is_empty() {
+        Some("unknown".to_string())
+    } else {
+        Some(ver)
+    }
+}
+
+fn fetch_agy_models() -> Vec<ModelOption> {
+    let output = Command::new(agy_bin())
+        .arg("models")
+        .env("PATH", build_child_path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output();
+    match output {
+        Ok(o) if o.status.success() => {
+            let text = String::from_utf8_lossy(&o.stdout);
+            let parsed = parse_agy_models(&text);
+            if parsed.is_empty() {
+                fallback_models()
+            } else {
+                parsed
+            }
+        }
+        _ => fallback_models(),
+    }
+}
+
+fn fetch_zen_snapshot(host: &str, port: u16, timeout: u64) -> Option<Value> {
+    let mut client = MarionetteClient::connect(host, port, timeout).ok()?;
+    let script = format!(
+        r#"{JS_HELPERS}
+        const wins = getBrowserWindows();
+        const win = getMainWindow();
+        const activeWsId = win.gZenWorkspaces?.activeWorkspace || null;
+        const tabs = listAllTabs();
+        const tabCounts = new Map();
+        for (const t of tabs) {{
+          if (t.workspaceId) tabCounts.set(t.workspaceId, (tabCounts.get(t.workspaceId) || 0) + 1);
+        }}
+        const folderCounts = new Map();
+        const allFolders = wins.flatMap(w => getWindowFolders(w));
+        for (const f of getWindowFolders(win)) {{
+          const wsId = f.getAttribute("zen-workspace-id") || null;
+          if (wsId) folderCounts.set(wsId, (folderCounts.get(wsId) || 0) + 1);
+        }}
+        const workspaces = getWorkspaces(win).map(w => ({{
+          active: w.uuid === activeWsId,
+          name: w.name || "",
+          uuid: w.uuid,
+          icon: w.icon || null,
+          containerTabId: w.containerTabId ?? 0,
+          tabCount: tabCounts.get(w.uuid) || 0,
+          folderCount: folderCounts.get(w.uuid) || 0,
+        }}));
+        const activeWs = workspaces.find(w => w.active) || null;
+        return {{
+          status: {{
+            version: Services.appinfo.version,
+            appName: Services.appinfo.name,
+            windows: wins.length,
+            workspaces: workspaces.length,
+            folders: allFolders.length,
+            activeWorkspace: activeWs ? (activeWs.name || activeWs.uuid) : activeWsId,
+            activeWorkspaceId: activeWsId,
+            tabs: tabs.length,
+          }},
+          workspaces,
+        }};
+        "#
+    );
+    client.exec_chrome_js(&script, &[]).ok()
+}
+
+fn truncate_utf8(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = s[..end].to_string();
+    out.push_str("\n… [truncated]");
+    out
+}
+
+fn compose_prompt(user_prompt: &str, context: Option<&Value>, is_first_turn: bool) -> String {
+    let mut sections: Vec<String> = Vec::new();
+    if is_first_turn {
+        sections.push(SYSTEM_PROMPT_PREFIX.to_string());
+    }
+    if let Some(ctx) = context {
+        let mut ctx_lines = Vec::new();
+        if let Some(tab) = ctx.get("activeTab") {
+            let title = tab.get("title").and_then(Value::as_str).unwrap_or("");
+            let url = tab.get("url").and_then(Value::as_str).unwrap_or("");
+            if !title.is_empty() || !url.is_empty() {
+                ctx_lines.push(format!("- Active tab: {title} <{url}>"));
+            }
+        }
+        if let Some(sel) = ctx.get("selection").and_then(Value::as_str) {
+            let trimmed = sel.trim();
+            if !trimmed.is_empty() {
+                let capped = truncate_utf8(trimmed, 4000);
+                ctx_lines.push(format!("- Selected text:\n{capped}"));
+            }
+        }
+        if !ctx_lines.is_empty() {
+            sections.push(format!("Browser context:\n{}", ctx_lines.join("\n")));
+        }
+    }
+    sections.push(user_prompt.to_string());
+    sections.join("\n\n")
+}
+
+fn run_quick_action(host: &str, port: u16, timeout: u64, msg: &Value) -> Result<Value> {
+    let action = msg
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let mut client = MarionetteClient::connect(host, port, timeout)?;
+    let (body, args) = match action {
+        "switch_ws" => {
+            let ws = msg
+                .get("workspace")
+                .and_then(Value::as_str)
+                .context("missing workspace for switch_ws")?;
+            (
+                format!(
+                    "{JS_HELPERS}\nconst [query] = arguments;\n\
+                     const win = getMainWindow();\n\
+                     const target = resolveWorkspace(win, query);\n\
+                     await win.gZenWorkspaces.changeWorkspaceWithID(target.uuid);\n\
+                     return {{ action: 'switch_ws', uuid: target.uuid, name: target.name || '' }};"
+                ),
+                vec![json!(ws)],
+            )
+        }
+        "unload_other_ws" => (
+            format!(
+                "{JS_HELPERS}\n\
+                 const win = getMainWindow();\n\
+                 const activeWsId = win.gZenWorkspaces?.activeWorkspace || null;\n\
+                 const otherIds = new Set(getWorkspaces(win).filter(w => w.uuid !== activeWsId).map(w => w.uuid));\n\
+                 let unloadedCount = 0;\n\
+                 for (const w of getBrowserWindows()) {{\n\
+                   for (const tab of getWindowTabs(w)) {{\n\
+                     if (tab.hasAttribute('zen-empty-tab') || tab.closing || tab.selected) continue;\n\
+                     const wsId = tab.getAttribute('zen-workspace-id') || null;\n\
+                     if (!wsId || !otherIds.has(wsId) || tab.hasAttribute('pending')) continue;\n\
+                     try {{ w.gBrowser.discardBrowser(tab); unloadedCount += 1; }} catch (_) {{}}\n\
+                   }}\n\
+                 }}\n\
+                 return {{ action: 'unload_other_ws', unloadedCount }};"
+            ),
+            vec![],
+        ),
+        "collapse_all_folders" => (
+            format!(
+                "{JS_HELPERS}\n\
+                 const win = getMainWindow();\n\
+                 await win.gZenFolders.collapseAllFolders();\n\
+                 return {{ action: 'collapse_all_folders', count: win.gZenFolders.activeSpaceFolders.length }};"
+            ),
+            vec![],
+        ),
+        "expand_all_folders" => (
+            format!(
+                "{JS_HELPERS}\n\
+                 const win = getMainWindow();\n\
+                 await win.gZenFolders.expandAllFolders();\n\
+                 return {{ action: 'expand_all_folders', count: win.gZenFolders.activeSpaceFolders.length }};"
+            ),
+            vec![],
+        ),
+        other => anyhow::bail!("unknown quick action: {other}"),
+    };
+    let result = client.exec_chrome_js(&body, &args)?;
+    Ok(result)
+}
+
+fn validate_mode(mode: &str) -> &str {
+    match mode {
+        "auto" | "accept-edits" | "plan" => mode,
+        _ => DEFAULT_MODE,
+    }
+}
+
+pub fn run_native_host(host: String, port: u16, timeout: u64) -> Result<()> {
+    let stdin = io::stdin();
+    let mut reader = BufReader::new(stdin.lock());
+    let stdout = Arc::new(Mutex::new(io::stdout()));
+    let active_run: Arc<Mutex<Option<ActiveRun>>> = Arc::new(Mutex::new(None));
+
+    while let Some(msg) = read_native_message(&mut reader)? {
+        let msg_type = msg.get("type").and_then(Value::as_str).unwrap_or("");
+        let id = msg.get("id").cloned().unwrap_or(Value::Null);
+
+        match msg_type {
+            "ping" => {
+                let agy_version = check_agy_version();
+                let reachable = is_reachable(&host, port, 300);
+                let snapshot = if reachable {
+                    fetch_zen_snapshot(&host, port, timeout)
+                } else {
+                    None
+                };
+                send_msg(
+                    &stdout,
+                    json!({
+                        "type": "pong",
+                        "id": id,
+                        "zenctlVersion": env!("CARGO_PKG_VERSION"),
+                        "agyAvailable": agy_version.is_some(),
+                        "agyVersion": agy_version,
+                        "marionetteReachable": reachable,
+                        "endpoint": format!("{host}:{port}"),
+                        "status": snapshot.as_ref().and_then(|s| s.get("status")).cloned().unwrap_or(Value::Null),
+                        "workspaces": snapshot.as_ref().and_then(|s| s.get("workspaces")).cloned().unwrap_or(json!([])),
+                    }),
+                );
+            }
+            "status" => {
+                let reachable = is_reachable(&host, port, 300);
+                let snapshot = if reachable {
+                    fetch_zen_snapshot(&host, port, timeout)
+                } else {
+                    None
+                };
+                send_msg(
+                    &stdout,
+                    json!({
+                        "type": "status",
+                        "id": id,
+                        "marionetteReachable": reachable,
+                        "endpoint": format!("{host}:{port}"),
+                        "status": snapshot.as_ref().and_then(|s| s.get("status")).cloned().unwrap_or(Value::Null),
+                        "workspaces": snapshot.as_ref().and_then(|s| s.get("workspaces")).cloned().unwrap_or(json!([])),
+                    }),
+                );
+            }
+            "list_models" => {
+                let models = fetch_agy_models();
+                send_msg(
+                    &stdout,
+                    json!({
+                        "type": "models",
+                        "id": id,
+                        "models": models,
+                        "defaultModel": DEFAULT_MODEL,
+                        "defaultMode": DEFAULT_MODE,
+                    }),
+                );
+            }
+            "quick_action" => {
+                match run_quick_action(&host, port, timeout, &msg) {
+                    Ok(result) => {
+                        let snapshot = fetch_zen_snapshot(&host, port, timeout);
+                        send_msg(
+                            &stdout,
+                            json!({
+                                "type": "quick_action_result",
+                                "id": id,
+                                "ok": true,
+                                "result": result,
+                                "status": snapshot.as_ref().and_then(|s| s.get("status")).cloned().unwrap_or(Value::Null),
+                                "workspaces": snapshot.as_ref().and_then(|s| s.get("workspaces")).cloned().unwrap_or(json!([])),
+                            }),
+                        );
+                    }
+                    Err(err) => {
+                        send_msg(
+                            &stdout,
+                            json!({
+                                "type": "quick_action_result",
+                                "id": id,
+                                "ok": false,
+                                "error": format!("{err:#}"),
+                            }),
+                        );
+                    }
+                }
+            }
+            "cancel" => {
+                let target_id = msg.get("id").and_then(Value::as_str).map(str::to_string);
+                let mut cancelled_id = None;
+                if let Ok(mut guard) = active_run.lock() {
+                    if let Some(ref run) = *guard {
+                        let matches = target_id
+                            .as_deref()
+                            .map(|t| t == run.run_id)
+                            .unwrap_or(true);
+                        if matches {
+                            if let Ok(mut child_guard) = run.child.lock() {
+                                if let Some(ref mut child) = *child_guard {
+                                    let _ = child.kill();
+                                }
+                            }
+                            cancelled_id = Some(run.run_id.clone());
+                            *guard = None;
+                        }
+                    }
+                }
+                if let Some(cid) = cancelled_id {
+                    send_msg(
+                        &stdout,
+                        json!({
+                            "type": "cancelled",
+                            "id": cid,
+                        }),
+                    );
+                }
+            }
+            "prompt" => {
+                let run_id = msg
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "run".to_string());
+                let prompt_text = msg
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if prompt_text.is_empty() {
+                    send_msg(
+                        &stdout,
+                        json!({
+                            "type": "error",
+                            "id": run_id,
+                            "message": "Empty prompt.",
+                        }),
+                    );
+                    continue;
+                }
+
+                // Kill any previous in-flight run before starting a new one.
+                if let Ok(mut guard) = active_run.lock() {
+                    if let Some(prev) = guard.take() {
+                        if let Ok(mut child_guard) = prev.child.lock() {
+                            if let Some(ref mut child) = *child_guard {
+                                let _ = child.kill();
+                            }
+                        }
+                    }
+                }
+
+                let model = msg
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(DEFAULT_MODEL)
+                    .to_string();
+                let mode = validate_mode(
+                    msg.get("mode")
+                        .and_then(Value::as_str)
+                        .unwrap_or(DEFAULT_MODE),
+                )
+                .to_string();
+                let conversation_id = msg
+                    .get("conversationId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string);
+                let context = msg.get("context").cloned();
+                let is_first_turn = conversation_id.is_none();
+                let composed = compose_prompt(&prompt_text, context.as_ref(), is_first_turn);
+
+                let out_clone = Arc::clone(&stdout);
+                let active_clone = Arc::clone(&active_run);
+                let host_clone = host.clone();
+
+                thread::spawn(move || {
+                    spawn_and_stream_agy(
+                        run_id,
+                        composed,
+                        model,
+                        mode,
+                        conversation_id,
+                        host_clone,
+                        port,
+                        timeout,
+                        out_clone,
+                        active_clone,
+                    );
+                });
+            }
+            _ => {
+                send_msg(
+                    &stdout,
+                    json!({
+                        "type": "error",
+                        "id": id,
+                        "message": format!("Unknown message type: '{msg_type}'"),
+                    }),
+                );
+            }
+        }
+    }
+
+    // Ensure no orphaned agy child remains on EOF.
+    if let Ok(mut guard) = active_run.lock() {
+        if let Some(run) = guard.take() {
+            if let Ok(mut child_guard) = run.child.lock() {
+                if let Some(ref mut child) = *child_guard {
+                    let _ = child.kill();
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_and_stream_agy(
+    run_id: String,
+    composed_prompt: String,
+    model: String,
+    mode: String,
+    conversation_id: Option<String>,
+    host: String,
+    port: u16,
+    timeout: u64,
+    out: Arc<Mutex<io::Stdout>>,
+    active_run: Arc<Mutex<Option<ActiveRun>>>,
+) {
+    let mut cmd = Command::new(agy_bin());
+    cmd.env("PATH", build_child_path())
+        .env("ZEN_MARIONETTE_HOST", &host)
+        .env("ZEN_MARIONETTE_PORT", port.to_string())
+        .arg("-p")
+        .arg(&composed_prompt)
+        .arg("--model")
+        .arg(&model)
+        .arg("--mode")
+        .arg(&mode)
+        .arg("--output-format")
+        .arg("stream-json")
+        .arg("--disable-slash-commands")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    if let Some(ref cid) = conversation_id {
+        cmd.arg("-r").arg(cid);
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(err) => {
+            send_msg(
+                &out,
+                json!({
+                    "type": "error",
+                    "id": run_id,
+                    "message": format!("Failed to launch agy: {err}"),
+                }),
+            );
+            return;
+        }
+    };
+
+    let child_stdout = child.stdout.take();
+    let child_stderr = child.stderr.take();
+    let stderr_handle = thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(mut err_stream) = child_stderr {
+            let _ = err_stream.read_to_string(&mut buf);
+        }
+        buf
+    });
+
+    let child_arc = Arc::new(Mutex::new(Some(child)));
+    if let Ok(mut guard) = active_run.lock() {
+        *guard = Some(ActiveRun {
+            run_id: run_id.clone(),
+            child: Arc::clone(&child_arc),
+        });
+    }
+
+    send_msg(
+        &out,
+        json!({
+            "type": "run_start",
+            "id": run_id,
+            "conversationId": conversation_id,
+            "model": model,
+            "mode": mode,
+        }),
+    );
+
+    let mut saw_result = false;
+    let mut active_conv_id = conversation_id;
+
+    if let Some(stdout_stream) = child_stdout {
+        let reader = BufReader::new(stdout_stream);
+        for line_res in reader.lines() {
+            let Ok(line) = line_res else {
+                break;
+            };
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(ev) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            let event_name = ev.get("event").and_then(Value::as_str).unwrap_or("");
+            match event_name {
+                "init" => {
+                    if let Some(cid) = ev.get("conversation_id").and_then(Value::as_str) {
+                        active_conv_id = Some(cid.to_string());
+                        send_msg(
+                            &out,
+                            json!({
+                                "type": "run_start",
+                                "id": run_id,
+                                "conversationId": cid,
+                                "model": model,
+                                "mode": mode,
+                            }),
+                        );
+                    }
+                }
+                "step_update" => {
+                    let Some(su) = ev.get("step_update") else {
+                        continue;
+                    };
+                    if let Some(cid) = su.get("conversation_id").and_then(Value::as_str) {
+                        active_conv_id = Some(cid.to_string());
+                    }
+                    let step_type = su.get("step_type").and_then(Value::as_str).unwrap_or("");
+                    if step_type == "agent_response" {
+                        if let Some(delta) = su.get("text_delta").and_then(Value::as_str) {
+                            if !delta.is_empty() {
+                                send_msg(
+                                    &out,
+                                    json!({
+                                        "type": "delta",
+                                        "id": run_id,
+                                        "text": delta,
+                                    }),
+                                );
+                            }
+                        }
+                    } else if step_type == "tool" {
+                        let step_index = su.get("step_index").and_then(Value::as_u64).unwrap_or(0);
+                        let state = su.get("state").and_then(Value::as_str).unwrap_or("ACTIVE");
+                        let tool_name = su
+                            .get("tool_name")
+                            .and_then(Value::as_str)
+                            .or_else(|| su.pointer("/tool_info/name").and_then(Value::as_str))
+                            .unwrap_or("tool");
+                        let command = su
+                            .pointer("/tool_info/parameters/CommandLine")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .or_else(|| {
+                                su.pointer("/tool_info/parameters")
+                                    .map(|p| truncate_utf8(&p.to_string(), 512))
+                            })
+                            .unwrap_or_default();
+                        let output = su
+                            .pointer("/tool_info/output")
+                            .and_then(Value::as_str)
+                            .map(|o| truncate_utf8(o, MAX_TOOL_OUTPUT_BYTES))
+                            .unwrap_or_default();
+                        send_msg(
+                            &out,
+                            json!({
+                                "type": "tool",
+                                "id": run_id,
+                                "stepIndex": step_index,
+                                "state": state,
+                                "toolName": tool_name,
+                                "command": command,
+                                "output": output,
+                            }),
+                        );
+                    }
+                }
+                "result" => {
+                    saw_result = true;
+                    let res = ev.get("result").cloned().unwrap_or(json!({}));
+                    let cid = res
+                        .get("conversation_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or_else(|| active_conv_id.clone());
+                    let status = res
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("SUCCESS");
+                    let response = res.get("response").and_then(Value::as_str).unwrap_or("");
+                    let duration = res.get("duration_seconds").and_then(Value::as_f64);
+                    let usage = res.get("usage").cloned().unwrap_or(Value::Null);
+
+                    // Refresh live Zen snapshot so the UI counters update immediately.
+                    let snapshot = fetch_zen_snapshot(&host, port, timeout);
+
+                    send_msg(
+                        &out,
+                        json!({
+                            "type": "done",
+                            "id": run_id,
+                            "conversationId": cid,
+                            "status": status,
+                            "response": response,
+                            "durationSeconds": duration,
+                            "usage": usage,
+                            "zenStatus": snapshot.as_ref().and_then(|s| s.get("status")).cloned().unwrap_or(Value::Null),
+                            "workspaces": snapshot.as_ref().and_then(|s| s.get("workspaces")).cloned().unwrap_or(json!([])),
+                        }),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let exit_status = if let Ok(mut guard) = child_arc.lock() {
+        guard.as_mut().and_then(|c| c.wait().ok())
+    } else {
+        None
+    };
+
+    // Clear active run only if it still points to this run.
+    let was_cancelled = if let Ok(mut guard) = active_run.lock() {
+        if guard.as_ref().map(|r| r.run_id == run_id).unwrap_or(false) {
+            *guard = None;
+            false
+        } else {
+            true
+        }
+    } else {
+        false
+    };
+
+    let stderr_text = stderr_handle.join().unwrap_or_default();
+
+    if !saw_result && !was_cancelled {
+        let code_info = exit_status
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+        let trimmed_err = stderr_text.trim();
+        let message = if trimmed_err.is_empty() {
+            format!("agy exited without a result ({code_info}).")
+        } else {
+            format!(
+                "agy exited ({code_info}): {}",
+                truncate_utf8(trimmed_err, 2000)
+            )
+        };
+        send_msg(
+            &out,
+            json!({
+                "type": "error",
+                "id": run_id,
+                "message": message,
+            }),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn native_message_roundtrip_and_eof() {
+        let msg = json!({
+            "type": "prompt",
+            "prompt": "Range mes onglets Rust 🧪🚀",
+            "model": "gemini-helium-medium",
+        });
+        let mut buf = Vec::new();
+        write_native_message(&mut buf, &msg).unwrap();
+
+        let len = u32::from_le_bytes(buf[..4].try_into().unwrap()) as usize;
+        assert_eq!(len, buf.len() - 4);
+
+        let mut cursor = Cursor::new(buf);
+        let decoded = read_native_message(&mut cursor).unwrap().unwrap();
+        assert_eq!(decoded, msg);
+        assert!(read_native_message(&mut cursor).unwrap().is_none());
+    }
+
+    #[test]
+    fn parse_agy_models_strips_spinner_and_ansi() {
+        let sample = concat!(
+            "\r\x1b[2K⠋ Fetching available models...\r",
+            "\x1b[2K⠙ Fetching available models...\r",
+            "gemini-4-neon-high            Gemini Neon (High)\n",
+            "gemini-helium-medium          Gemini Helium (Medium)\n",
+            "claude-sonnet-5-5-medium      Claude Sonnet 5.5 (Medium)\n"
+        );
+        let parsed = parse_agy_models(sample);
+        assert_eq!(
+            parsed,
+            vec![
+                ModelOption {
+                    id: "gemini-4-neon-high".into(),
+                    label: "Gemini Neon (High)".into(),
+                },
+                ModelOption {
+                    id: "gemini-helium-medium".into(),
+                    label: "Gemini Helium (Medium)".into(),
+                },
+                ModelOption {
+                    id: "claude-sonnet-5-5-medium".into(),
+                    label: "Claude Sonnet 5.5 (Medium)".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn truncate_utf8_respects_char_boundaries() {
+        let s = "abc🧪def";
+        let t = truncate_utf8(s, 5);
+        assert!(t.starts_with("abc"));
+        assert!(t.contains("[truncated]"));
+    }
+}

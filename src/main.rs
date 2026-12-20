@@ -2,6 +2,7 @@ mod cli;
 mod commands;
 mod js;
 mod marionette;
+mod native_host;
 mod setup;
 
 use clap::Parser;
@@ -231,5 +232,6 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
             }
         },
         Command::Eval { js, args } => eval::eval(cfg, &js, &args),
+        Command::NativeHost => native_host::run_native_host(cfg.host.clone(), cfg.port, cfg.timeout),
     }
 }
