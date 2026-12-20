@@ -1,10 +1,14 @@
 use crate::marionette::is_reachable;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
+use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
+
+pub const NATIVE_HOST_NAME: &str = "io.zenctl.host";
+pub const EXTENSION_ID: &str = "zenctl@flastar.dev";
 
 #[derive(Debug, Clone, Copy)]
 pub struct InitOptions {
@@ -20,6 +24,8 @@ pub struct InitReport {
     pub platform: &'static str,
     pub action: &'static str,
     pub configured: bool,
+    pub native_host_configured: bool,
+    pub native_host_path: Option<String>,
     pub marionette_reachable: bool,
     pub endpoint: String,
     pub target_path: Option<String>,
@@ -29,9 +35,33 @@ pub struct InitReport {
     pub launched: bool,
 }
 
+pub fn build_native_host_manifest(wrapper_path: &Path) -> serde_json::Value {
+    json!({
+        "name": NATIVE_HOST_NAME,
+        "description": "Zenctl AI Native Messaging Host (bridges Zen Browser extension with agy and zenctl)",
+        "path": wrapper_path.display().to_string(),
+        "type": "stdio",
+        "allowed_extensions": [EXTENSION_ID]
+    })
+}
+
 pub fn run_init(opts: InitOptions, host: &str, port: u16) -> Result<InitReport> {
     let reachable = is_reachable(host, port, 400);
     let mut report = platform_init(opts, host, port, reachable)?;
+
+    match platform_native_host(opts) {
+        Ok((configured, path, changes, mut msgs)) => {
+            report.native_host_configured = configured;
+            report.native_host_path = path.map(|p| p.display().to_string());
+            report.changes += changes;
+            report.messages.append(&mut msgs);
+        }
+        Err(err) => {
+            report
+                .messages
+                .push(format!("Native messaging host setup failed: {err:#}"));
+        }
+    }
 
     if opts.launch && !opts.check && !opts.dry_run && !opts.uninstall {
         launch_zen(None, host, port, Some(15))?;
@@ -49,6 +79,13 @@ pub fn print_init_report(report: &InitReport) {
     println!("Platform:             {}", report.platform);
     println!("Action:               {}", report.action);
     println!("Configured:           {}", if report.configured { "yes" } else { "no" });
+    println!(
+        "Native host:          {}",
+        if report.native_host_configured { "yes" } else { "no" }
+    );
+    if let Some(ref nh) = report.native_host_path {
+        println!("Native host manifest: {nh}");
+    }
     println!(
         "Marionette reachable: {} ({})",
         if report.marionette_reachable { "yes" } else { "no" },
@@ -336,6 +373,8 @@ fn platform_init(opts: InitOptions, host: &str, port: u16, reachable: bool) -> R
             "install"
         },
         configured: false,
+        native_host_configured: false,
+        native_host_path: None,
         marionette_reachable: reachable,
         endpoint,
         target_path: target_opt.as_ref().map(|p| p.display().to_string()),
@@ -549,6 +588,8 @@ fn platform_init(opts: InitOptions, host: &str, port: u16, reachable: bool) -> R
             "install"
         },
         configured: false,
+        native_host_configured: false,
+        native_host_path: None,
         marionette_reachable: reachable,
         endpoint,
         target_path: None,
@@ -741,6 +782,8 @@ fn platform_init(opts: InitOptions, host: &str, port: u16, reachable: bool) -> R
             "install"
         },
         configured: false,
+        native_host_configured: false,
+        native_host_path: None,
         marionette_reachable: reachable,
         endpoint,
         target_path: Some(plist_path.display().to_string()),
@@ -874,6 +917,215 @@ fn build_launch_command(bin_override: Option<&str>) -> Result<Command> {
     ))
 }
 
+#[cfg(target_os = "linux")]
+fn linux_native_host_paths() -> Result<(PathBuf, PathBuf)> {
+    let home = linux_home()?;
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local/share"));
+    let wrapper = data_home.join("zenctl").join("native-host.sh");
+    let manifest = home
+        .join(".mozilla/native-messaging-hosts")
+        .join(format!("{NATIVE_HOST_NAME}.json"));
+    Ok((wrapper, manifest))
+}
+
+#[cfg(target_os = "linux")]
+fn platform_native_host(opts: InitOptions) -> Result<(bool, Option<PathBuf>, usize, Vec<String>)> {
+    unix_native_host(opts, linux_native_host_paths()?)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_native_host_paths() -> Result<(PathBuf, PathBuf)> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow!("HOME environment variable is not set"))?;
+    let wrapper = home.join(".local/share/zenctl/native-host.sh");
+    let manifest = home
+        .join("Library/Application Support/Mozilla/NativeMessagingHosts")
+        .join(format!("{NATIVE_HOST_NAME}.json"));
+    Ok((wrapper, manifest))
+}
+
+#[cfg(target_os = "macos")]
+fn platform_native_host(opts: InitOptions) -> Result<(bool, Option<PathBuf>, usize, Vec<String>)> {
+    unix_native_host(opts, macos_native_host_paths()?)
+}
+
+#[cfg(unix)]
+fn unix_native_host(
+    opts: InitOptions,
+    (wrapper, manifest): (PathBuf, PathBuf),
+) -> Result<(bool, Option<PathBuf>, usize, Vec<String>)> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut msgs = Vec::new();
+    let exe_path = std::env::current_exe()
+        .and_then(|p| std::fs::canonicalize(p))
+        .unwrap_or_else(|_| PathBuf::from("zenctl"));
+    let wrapper_content = format!("#!/bin/sh\nexec \"{}\" native-host\n", exe_path.display());
+    let manifest_json = serde_json::to_string_pretty(&build_native_host_manifest(&wrapper))? + "\n";
+
+    if opts.check {
+        let configured = wrapper.exists() && manifest.exists();
+        msgs.push(if configured {
+            format!("Native host manifest is configured: {}", manifest.display())
+        } else {
+            format!(
+                "Native host manifest is NOT configured: {} (run `zenctl init`).",
+                manifest.display()
+            )
+        });
+        return Ok((configured, Some(manifest), 0, msgs));
+    }
+
+    if opts.uninstall {
+        let mut changes = 0;
+        for path in [&manifest, &wrapper] {
+            if path.exists() {
+                if opts.dry_run {
+                    msgs.push(format!("Would remove {}.", path.display()));
+                } else {
+                    std::fs::remove_file(path)
+                        .with_context(|| format!("failed to remove {}", path.display()))?;
+                    msgs.push(format!("Removed {}.", path.display()));
+                }
+                changes += 1;
+            }
+        }
+        return Ok((false, Some(manifest), changes, msgs));
+    }
+
+    let wrapper_ok = std::fs::read_to_string(&wrapper)
+        .map(|s| s == wrapper_content)
+        .unwrap_or(false);
+    let manifest_ok = std::fs::read_to_string(&manifest)
+        .map(|s| s == manifest_json)
+        .unwrap_or(false);
+    if wrapper_ok && manifest_ok {
+        msgs.push(format!(
+            "Native host already up to date: {}",
+            manifest.display()
+        ));
+        return Ok((true, Some(manifest), 0, msgs));
+    }
+
+    let mut changes = 0;
+    if !wrapper_ok {
+        changes += 1;
+        if opts.dry_run {
+            msgs.push(format!("Would write wrapper: {}", wrapper.display()));
+        } else {
+            if let Some(parent) = wrapper.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&wrapper, &wrapper_content)?;
+            let mut perms = std::fs::metadata(&wrapper)?.permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&wrapper, perms)?;
+            msgs.push(format!("Wrote native host wrapper: {}", wrapper.display()));
+        }
+    }
+    if !manifest_ok {
+        changes += 1;
+        if opts.dry_run {
+            msgs.push(format!("Would write manifest: {}", manifest.display()));
+        } else {
+            if let Some(parent) = manifest.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&manifest, &manifest_json)?;
+            msgs.push(format!("Wrote native host manifest: {}", manifest.display()));
+        }
+    }
+    Ok((true, Some(manifest), changes, msgs))
+}
+
+#[cfg(target_os = "windows")]
+fn platform_native_host(opts: InitOptions) -> Result<(bool, Option<PathBuf>, usize, Vec<String>)> {
+    let mut msgs = Vec::new();
+    let local_app_data = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow!("LOCALAPPDATA environment variable is not set"))?;
+    let base_dir = local_app_data.join("zenctl");
+    let wrapper = base_dir.join("native-host.cmd");
+    let manifest = base_dir.join(format!("{NATIVE_HOST_NAME}.json"));
+    let reg_key = format!(r"HKCU\Software\Mozilla\NativeMessagingHosts\{NATIVE_HOST_NAME}");
+
+    let exe_path = std::env::current_exe()
+        .and_then(|p| std::fs::canonicalize(p))
+        .unwrap_or_else(|_| PathBuf::from("zenctl.exe"));
+    let wrapper_content = format!("@echo off\r\n\"{}\" native-host\r\n", exe_path.display());
+    let manifest_json = serde_json::to_string_pretty(&build_native_host_manifest(&wrapper))? + "\r\n";
+
+    if opts.check {
+        let configured = wrapper.exists() && manifest.exists();
+        msgs.push(if configured {
+            format!("Native host manifest is configured: {}", manifest.display())
+        } else {
+            format!(
+                "Native host manifest is NOT configured: {} (run `zenctl init`).",
+                manifest.display()
+            )
+        });
+        return Ok((configured, Some(manifest), 0, msgs));
+    }
+
+    if opts.uninstall {
+        if opts.dry_run {
+            msgs.push(format!(
+                "Would remove {}, {}, and registry key {}.",
+                manifest.display(),
+                wrapper.display(),
+                reg_key
+            ));
+            return Ok((false, Some(manifest), 1, msgs));
+        }
+        let _ = Command::new("reg").args(["delete", &reg_key, "/f"]).status();
+        let mut changes = 0;
+        for path in [&manifest, &wrapper] {
+            if path.exists() {
+                std::fs::remove_file(path)?;
+                changes += 1;
+            }
+        }
+        msgs.push("Removed native host manifest, wrapper, and registry key.".to_string());
+        return Ok((false, Some(manifest), changes, msgs));
+    }
+
+    if opts.dry_run {
+        msgs.push(format!(
+            "Would write {}, {}, and register {}.",
+            wrapper.display(),
+            manifest.display(),
+            reg_key
+        ));
+        return Ok((true, Some(manifest), 3, msgs));
+    }
+
+    std::fs::create_dir_all(&base_dir)?;
+    std::fs::write(&wrapper, wrapper_content)?;
+    std::fs::write(&manifest, manifest_json)?;
+    let status = Command::new("reg")
+        .args([
+            "add",
+            &reg_key,
+            "/ve",
+            "/t",
+            "REG_SZ",
+            "/d",
+            &manifest.display().to_string(),
+            "/f",
+        ])
+        .status()
+        .context("failed to run reg.exe for Native Messaging host")?;
+    if !status.success() {
+        bail!("failed to register Native Messaging host key {reg_key}");
+    }
+    msgs.push(format!("Registered native host manifest: {}", manifest.display()));
+    Ok((true, Some(manifest), 3, msgs))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -960,5 +1212,15 @@ Exec=/opt/zen-browser-bin/zen-bin --marionette %u
         assert!(is_desktop_patched(&patched));
         assert_eq!(patched.matches("--marionette").count(), 1);
         assert!(patched.contains("env MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1"));
+    }
+
+    #[test]
+    fn builds_valid_native_host_manifest() {
+        let path = Path::new("/home/user/.local/share/zenctl/native-host.sh");
+        let manifest = build_native_host_manifest(path);
+        assert_eq!(manifest["name"], NATIVE_HOST_NAME);
+        assert_eq!(manifest["type"], "stdio");
+        assert_eq!(manifest["path"], "/home/user/.local/share/zenctl/native-host.sh");
+        assert_eq!(manifest["allowed_extensions"], json!([EXTENSION_ID]));
     }
 }
