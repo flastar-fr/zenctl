@@ -1,6 +1,6 @@
 [package]
 name = "zenctl"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Control Zen Browser tabs, workspaces, and folders via Marionette v3"
 license = "MIT"
