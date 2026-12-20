@@ -1,0 +1,90 @@
+name: release
+
+on:
+  push:
+    branches: [ "master" ]
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            original_bin: target/release/zenctl
+            asset_name: zenctl-linux-x64
+          - os: windows-latest
+            original_bin: target/release/zenctl.exe
+            asset_name: zenctl-windows-x64.exe
+          - os: macos-latest
+            original_bin: target/release/zenctl
+            asset_name: zenctl-macos-arm64
+
+    runs-on: ${{ matrix.os }}
+    outputs:
+      current_version: ${{ steps.get_ver.outputs.version }}
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Get Current Version
+        id: get_ver
+        shell: bash
+        run: |
+          VER=$(grep '^version =' Cargo.toml | cut -d '"' -f 2)
+          echo "version=$VER" >> $GITHUB_OUTPUT
+
+      - name: Build Release
+        run: cargo build --release
+
+      - name: Prepare Binary
+        shell: bash
+        run: |
+          mkdir -p staging
+          cp ${{ matrix.original_bin }} staging/${{ matrix.asset_name }}
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset_name }}
+          path: staging/${{ matrix.asset_name }}
+
+  release-and-bump:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: ./all-artifacts
+          merge-multiple: true
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v1
+        with:
+          tag_name: v${{ needs.build.outputs.current_version }}
+          name: Release v${{ needs.build.outputs.current_version }}
+          files: ./all-artifacts/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Rust for bumping
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Bump Version for next cycle
+        run: |
+          cargo install cargo-edit
+          cargo set-version --bump patch
+
+          NEW_V=$(grep '^version =' Cargo.toml | cut -d '"' -f 2)
+
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git add Cargo.toml Cargo.lock
+          git commit -m "chore: bump version to $NEW_V [skip ci]"
+          git push

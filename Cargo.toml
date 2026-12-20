@@ -1,0 +1,18 @@
+[package]
+name = "zenctl"
+version = "0.1.0"
+edition = "2021"
+description = "Control Zen Browser tabs, workspaces, and folders via Marionette v3"
+license = "MIT"
+
+[dependencies]
+clap = { version = "4", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+strip = true
