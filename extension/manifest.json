@@ -1,14 +1,16 @@
 {
   "manifest_version": 2,
   "name": "Zenctl AI",
-  "version": "0.1.0",
+  "version": "0.1.3",
   "description": "Control Zen Browser tabs, workspaces, and folders via agy and zenctl.",
   "browser_specific_settings": {
     "gecko": {
       "id": "zenctl@flastar.dev",
       "strict_min_version": "142.0",
       "data_collection_permissions": {
-        "required": ["none"]
+        "required": [
+          "none"
+        ]
       }
     }
   },
@@ -23,7 +25,9 @@
     "storage"
   ],
   "background": {
-    "scripts": ["background.js"]
+    "scripts": [
+      "background.js"
+    ]
   },
   "browser_action": {
     "default_popup": "popup.html",
