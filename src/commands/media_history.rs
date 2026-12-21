@@ -136,12 +136,14 @@ pub fn media(cfg: &ConnConfig, action: &str, tab_id: Option<&str>) -> Result<()>
           if (!f) throw new Error(`Tab not found: ${tabId}`);
           targets.push(f);
         } else {
-          for (const win of getBrowserWindows()) {
+          const wins = getBrowserWindows();
+          for (let i = 0; i < wins.length; i++) {
+            const win = wins[i];
             for (const tab of getWindowTabs(win)) {
               if (tab.hasAttribute("zen-empty-tab") || tab.closing || tab.hasAttribute("pending")) continue;
               const mc = tab.linkedBrowser?.browsingContext?.mediaController;
               if (mc && (mc.isActive || tab.hasAttribute("soundplaying"))) {
-                targets.push({ win, windowIndex: 0, tab });
+                targets.push({ win, windowIndex: i, tab });
               }
             }
           }
@@ -280,15 +282,16 @@ pub fn reopen(cfg: &ConnConfig, count: usize, index: Option<usize>) -> Result<()
         }
         const reopened = [];
         const wsMap = makeWsNameMap(win);
+        const winIdx = getBrowserWindows().indexOf(win);
         if (exactIndex !== null && exactIndex !== undefined) {
           const tab = win.SessionStore.undoCloseTab(win, Number(exactIndex));
-          if (tab) reopened.push(serializeTab(tab, 0, wsMap));
+          if (tab) reopened.push(serializeTab(tab, winIdx, wsMap));
         } else {
           const n = Math.max(1, Number(count) || 1);
           for (let i = 0; i < n; i++) {
             if (win.SessionStore.getClosedTabCountForWindow(win) <= 0) break;
             const tab = win.SessionStore.undoCloseTab(win, 0);
-            if (tab) reopened.push(serializeTab(tab, 0, wsMap));
+            if (tab) reopened.push(serializeTab(tab, winIdx, wsMap));
           }
         }
         return { reopenedCount: reopened.length, tabs: reopened };
@@ -311,7 +314,28 @@ pub fn reopen(cfg: &ConnConfig, count: usize, index: Option<usize>) -> Result<()
 }
 
 pub fn downloads(cfg: &ConnConfig, limit: usize, query: Option<&str>) -> Result<()> {
-    let data = cfg.run_js(
+    let data = downloads_json(cfg, limit, query)?;
+
+    if cfg.json {
+        return print_json(&data);
+    }
+
+    let arr = data.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if arr.is_empty() {
+        println!("No downloads found.");
+        return Ok(());
+    }
+    for d in arr {
+        let name = d.get("filename").and_then(Value::as_str).unwrap_or("");
+        let path = d.get("path").and_then(Value::as_str).unwrap_or("");
+        let url = d.get("url").and_then(Value::as_str).unwrap_or("");
+        println!("{name}  {path}  <{url}>");
+    }
+    Ok(())
+}
+
+pub(crate) fn downloads_json(cfg: &ConnConfig, limit: usize, query: Option<&str>) -> Result<Value> {
+    Ok(cfg.run_js(
         r#"
         const [limit, query] = arguments;
         const maxItems = Math.max(1, Number(limit) || 20);
@@ -395,22 +419,5 @@ pub fn downloads(cfg: &ConnConfig, limit: usize, query: Option<&str>) -> Result<
         return items.slice(0, maxItems);
         "#,
         &[json!(limit), json!(query)],
-    )?;
-
-    if cfg.json {
-        return print_json(&data);
-    }
-
-    let arr = data.as_array().map(Vec::as_slice).unwrap_or(&[]);
-    if arr.is_empty() {
-        println!("No downloads found.");
-        return Ok(());
-    }
-    for d in arr {
-        let name = d.get("filename").and_then(Value::as_str).unwrap_or("");
-        let path = d.get("path").and_then(Value::as_str).unwrap_or("");
-        let url = d.get("url").and_then(Value::as_str).unwrap_or("");
-        println!("{name}  {path}  <{url}>");
-    }
-    Ok(())
+    )?)
 }

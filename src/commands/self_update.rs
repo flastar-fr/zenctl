@@ -24,18 +24,25 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
     }
 }
 
-pub fn expected_asset_name() -> &'static str {
-    #[cfg(target_os = "windows")]
+pub fn expected_asset_name() -> Result<&'static str> {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
-        "zenctl-windows-x64.exe"
+        Ok("zenctl-windows-x64.exe")
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
-        "zenctl-macos-arm64"
+        Ok("zenctl-linux-x64")
     }
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    #[cfg(not(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "x86_64")
+    )))]
     {
-        "zenctl-linux-x64"
+        bail!(
+            "Prebuilt self-update binaries are only published for linux/x86_64 and windows/x86_64 (current: {}/{}).",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )
     }
 }
 
@@ -119,7 +126,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
     }
     msg.extend_from_slice(&bit_len.to_be_bytes());
 
-    for chunk in msg.chunks_exact(64) {
+    for chunk in msg.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([
@@ -318,7 +325,7 @@ pub fn run(cfg: &ConnConfig, check: bool, force: bool, repo: &str) -> Result<()>
     let latest = tag.trim_start_matches('v');
     let update_available = is_newer_version(latest, current);
 
-    let asset_name = expected_asset_name();
+    let asset_name = expected_asset_name()?;
     let download_url = release_json
         .get("assets")
         .and_then(Value::as_array)
@@ -339,10 +346,9 @@ pub fn run(cfg: &ConnConfig, check: bool, force: bool, repo: &str) -> Result<()>
                 .find(|a| a.get("name").and_then(Value::as_str) == Some("SHA256SUMS"))
         })
         .and_then(|a| a.get("browser_download_url").and_then(Value::as_str))
-        .map(str::to_string);
-    if let Some(ref url) = sums_url {
-        validate_download_url(url, repo)?;
-    }
+        .ok_or_else(|| anyhow!("Release {tag} is missing SHA256SUMS; refusing unverified update."))?
+        .to_string();
+    validate_download_url(&sums_url, repo)?;
 
     if check || (!update_available && !force) {
         let out = json!({
@@ -384,14 +390,12 @@ pub fn run(cfg: &ConnConfig, check: bool, force: bool, repo: &str) -> Result<()>
         download_to_file(&download_url, &tmp_path)?;
         let bytes = std::fs::read(&tmp_path)?;
         verify_binary_magic(&bytes)?;
-        if let Some(ref url) = sums_url {
-            let sums_text = fetch_json_text(url)?;
-            let expected = parse_sha256sums(&sums_text, asset_name)
-                .ok_or_else(|| anyhow!("SHA256SUMS does not contain an entry for '{asset_name}'"))?;
-            let actual = sha256_hex(&bytes);
-            if actual != expected {
-                bail!("SHA-256 mismatch for {asset_name}: expected {expected}, got {actual}");
-            }
+        let sums_text = fetch_json_text(&sums_url)?;
+        let expected = parse_sha256sums(&sums_text, asset_name)
+            .ok_or_else(|| anyhow!("SHA256SUMS does not contain an entry for '{asset_name}'"))?;
+        let actual = sha256_hex(&bytes);
+        if actual != expected {
+            bail!("SHA-256 mismatch for {asset_name}: expected {expected}, got {actual}");
         }
         install_atomically(&tmp_path, &exe_path)?;
         Ok(())

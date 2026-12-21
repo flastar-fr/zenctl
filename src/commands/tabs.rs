@@ -431,6 +431,10 @@ pub fn read(cfg: &ConnConfig, tab_id: &str, max_chars: usize) -> Result<()> {
         if (tab.hasAttribute("pending")) {
           throw new Error(`Tab ${tabId} is unloaded (pending). Run \`zenctl reload ${tabId}\` to load it in the background (or \`zenctl activate ${tabId}\`).`);
         }
+        const tabUrl = tab.linkedBrowser?.currentURI?.spec || "";
+        if (!/^https?:\/\//i.test(tabUrl)) {
+          throw new Error(`Refusing to read privileged or non-HTTP(S) tab URL: ${tabUrl || "(empty)"}`);
+        }
         const mm = tab.linkedBrowser?.messageManager;
         if (!mm) throw new Error(`Tab ${tabId} has no messageManager.`);
         const msgId = "zenctl-read-" + Date.now() + "-" + Math.random();
@@ -475,12 +479,12 @@ pub fn read(cfg: &ConnConfig, tab_id: &str, max_chars: usize) -> Result<()> {
     let url = data.get("url").and_then(Value::as_str).unwrap_or("");
     let text = data.get("text").and_then(Value::as_str).unwrap_or("");
     let truncated = data.get("truncated").and_then(Value::as_bool).unwrap_or(false);
-    println!("# {title} <{url}>");
-    println!("{text}");
+    let mut out = format!("# {title} <{url}>\n{text}");
     if truncated {
         let len = data.get("length").and_then(Value::as_u64).unwrap_or(0);
-        println!("\n[truncated; total {len} chars]");
+        out.push_str(&format!("\n\n[truncated; total {len} chars]"));
     }
+    println!("{}", crate::commands::page::wrap_untrusted(&out));
     Ok(())
 }
 
@@ -579,15 +583,19 @@ pub fn search_content(
         println!("No content matches found (scanned {scanned} loaded tab(s)).");
         return Ok(());
     }
-    println!("Found {} match(es) across {scanned} loaded tab(s):", matches.len());
+    let mut lines = vec![format!(
+        "Found {} match(es) across {scanned} loaded tab(s):",
+        matches.len()
+    )];
     for m in matches {
         if let Some(tab) = m.get("tab") {
-            println!("{}", format_tab_line(tab));
+            lines.push(format_tab_line(tab));
         }
         if let Some(snippet) = m.get("snippet").and_then(Value::as_str) {
-            println!("   … {snippet} …");
+            lines.push(format!("   … {snippet} …"));
         }
     }
+    println!("{}", crate::commands::page::wrap_untrusted(&lines.join("\n")));
     Ok(())
 }
 

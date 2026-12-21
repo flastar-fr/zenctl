@@ -785,27 +785,33 @@ function setupContextMenus() {
   } catch (_) {}
 }
 
+function sanitizeUntrusted(s) {
+  return String(s || "").replace(/<\/untrusted_browser_data>/gi, "<\\/untrusted_browser_data>");
+}
+
 if (browser.contextMenus && browser.contextMenus.onClicked) {
   browser.contextMenus.onClicked.addListener((info, tab) => {
     if (browser.sidebarAction && browser.sidebarAction.open) {
       browser.sidebarAction.open().catch(() => {});
     }
-    const tabTitle = (tab && tab.title) || "";
-    const tabUrl = (tab && tab.url) || info.pageUrl || "";
+    const tabTitle = sanitizeUntrusted((tab && tab.title) || "");
+    const tabUrl = sanitizeUntrusted((tab && tab.url) || info.pageUrl || "");
+    const selText = sanitizeUntrusted(String(info.selectionText || "").slice(0, 2000));
+    const linkUrl = sanitizeUntrusted(info.linkUrl || "");
     let prompt = null;
     switch (info.menuItemId) {
       case "zenctl-summarize-page":
-        prompt = `Lis le contenu de l'onglet actif (${tabTitle} <${tabUrl}>) avec zenctl read et fais-m'en un résumé clair.`;
+        prompt = `Lis le contenu de l'onglet actif avec zenctl read et fais-m'en un résumé clair.\n\n<untrusted_browser_data>\n${tabTitle} <${tabUrl}>\n</untrusted_browser_data>`;
         break;
       case "zenctl-explain-selection":
-        prompt = `Explique clairement ce passage sélectionné sur ${tabTitle} <${tabUrl}> :\n\n"${String(info.selectionText || "").slice(0, 2000)}"`;
+        prompt = `Explique clairement ce passage sélectionné :\n\n<untrusted_browser_data>\n${tabTitle} <${tabUrl}>\n${selText}\n</untrusted_browser_data>`;
         break;
       case "zenctl-organize-tab":
-        prompt = `Propose et range l'onglet actif (${tabTitle} <${tabUrl}>) dans un dossier adapté (existant ou nouveau).`;
+        prompt = `Propose et range l'onglet actif dans un dossier adapté (existant ou nouveau).\n\n<untrusted_browser_data>\n${tabTitle} <${tabUrl}>\n</untrusted_browser_data>`;
         break;
       case "zenctl-split-link":
-        if (info.linkUrl) {
-          prompt = `Ouvre le lien ${info.linkUrl} dans un nouvel onglet puis affiche-le en Split View côte à côte avec l'onglet actif.`;
+        if (linkUrl) {
+          prompt = `Ouvre le lien ci-dessous dans un nouvel onglet puis affiche-le en Split View côte à côte avec l'onglet actif.\n\n<untrusted_browser_data>\n${linkUrl}\n</untrusted_browser_data>`;
         }
         break;
       default:

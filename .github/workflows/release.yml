@@ -37,6 +37,12 @@ jobs:
           VER=$(grep '^version =' Cargo.toml | cut -d '"' -f 2)
           echo "version=$VER" >> $GITHUB_OUTPUT
 
+      - name: Run Tests & Clippy (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          cargo test --all-targets
+          cargo clippy --all-targets -- -D warnings
+
       - name: Build Release
         run: cargo build --release
 

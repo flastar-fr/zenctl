@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use std::fmt;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
@@ -203,9 +203,10 @@ impl MarionetteClient {
             )));
         }
 
+        let script_timeout_ms = timeout_secs.max(1).saturating_mul(1000);
         client.call("WebDriver:NewSession", json!({}))?;
         client.session_started = true;
-        client.call("WebDriver:SetTimeouts", json!({ "script": 15000 }))?;
+        client.call("WebDriver:SetTimeouts", json!({ "script": script_timeout_ms }))?;
         client.call("Marionette:SetContext", json!({ "value": "chrome" }))?;
 
         Ok(client)
@@ -319,9 +320,6 @@ impl Drop for MarionetteClient {
         let _ = self.writer.shutdown(Shutdown::Both);
     }
 }
-
-#[allow(dead_code)]
-fn _assert_bufread_used<R: BufRead>(_r: &R) {}
 
 #[cfg(test)]
 mod tests {

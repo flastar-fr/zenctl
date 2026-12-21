@@ -19,11 +19,11 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>> {
         .bytes()
         .filter(|b| !b.is_ascii_whitespace())
         .collect();
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         bail!("Invalid base64 length ({})", bytes.len());
     }
     let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    for chunk in bytes.chunks_exact(4) {
+    for chunk in bytes.as_chunks::<4>().0 {
         let a = val(chunk[0]).ok_or_else(|| anyhow::anyhow!("Invalid base64 char"))?;
         let b = val(chunk[1]).ok_or_else(|| anyhow::anyhow!("Invalid base64 char"))?;
         out.push((a << 2) | (b >> 4));

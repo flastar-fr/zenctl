@@ -145,7 +145,12 @@ pub fn import_bookmarks(
         const activeWsId = win.gZenWorkspaces?.activeWorkspace || null;
 
         const opened = [];
+        let skippedCount = 0;
         for (const bm of bookmarks) {
+          if (!/^https?:\/\//i.test(String(bm.uri || "").trim())) {
+            skippedCount += 1;
+            continue;
+          }
           const tab = win.gBrowser.addTrustedTab(bm.uri, {
             userContextId: targetWs?.containerTabId || 0,
           });
@@ -162,11 +167,13 @@ pub fn import_bookmarks(
           renameFolder: false,
           collapsed: false,
         });
+        const winIdx = getBrowserWindows().indexOf(win);
 
         return {
           bookmarkFolderTitle: match.title,
           importedCount: opened.length,
-          folder: serializeFolder(folder, 0, makeWsNameMap(win)),
+          skippedCount,
+          folder: serializeFolder(folder, winIdx, makeWsNameMap(win)),
         };
         "#,
         &[json!(bookmark_folder_name), json!(ws), json!(folder_name)],
@@ -188,7 +195,27 @@ pub fn import_bookmarks(
 }
 
 pub fn search(cfg: &ConnConfig, query: Option<&str>, limit: usize) -> Result<()> {
-    let data = cfg.run_js(
+    let data = search_json(cfg, query, limit)?;
+
+    if cfg.json {
+        return print_json(&data);
+    }
+
+    let arr = data.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if arr.is_empty() {
+        println!("No bookmarks found.");
+        return Ok(());
+    }
+    for bm in arr {
+        let title = bm.get("title").and_then(Value::as_str).unwrap_or("");
+        let url = bm.get("url").and_then(Value::as_str).unwrap_or("");
+        println!("{title}  <{url}>");
+    }
+    Ok(())
+}
+
+pub(crate) fn search_json(cfg: &ConnConfig, query: Option<&str>, limit: usize) -> Result<Value> {
+    Ok(cfg.run_js(
         r#"
         const [query, limit] = arguments;
         const win = getMainWindow();
@@ -237,28 +264,29 @@ pub fn search(cfg: &ConnConfig, query: Option<&str>, limit: usize) -> Result<()>
         return out;
         "#,
         &[json!(query), json!(limit)],
-    )?;
+    )?)
+}
+
+pub fn add(cfg: &ConnConfig, url: &str, title: Option<&str>, folder: Option<&str>) -> Result<()> {
+    let data = add_json(cfg, url, title, folder)?;
 
     if cfg.json {
         return print_json(&data);
     }
-
-    let arr = data.as_array().map(Vec::as_slice).unwrap_or(&[]);
-    if arr.is_empty() {
-        println!("No bookmarks found.");
-        return Ok(());
-    }
-    for bm in arr {
-        let title = bm.get("title").and_then(Value::as_str).unwrap_or("");
-        let url = bm.get("url").and_then(Value::as_str).unwrap_or("");
-        println!("{title}  <{url}>");
-    }
+    let bm_title = data.get("title").and_then(Value::as_str).unwrap_or("");
+    let bm_url = data.get("url").and_then(Value::as_str).unwrap_or("");
+    println!("Bookmarked: {bm_title} <{bm_url}>");
     Ok(())
 }
 
-pub fn add(cfg: &ConnConfig, url: &str, title: Option<&str>, folder: Option<&str>) -> Result<()> {
+pub(crate) fn add_json(
+    cfg: &ConnConfig,
+    url: &str,
+    title: Option<&str>,
+    folder: Option<&str>,
+) -> Result<Value> {
     crate::js::validate_open_url(url)?;
-    let data = cfg.run_js(
+    Ok(cfg.run_js(
         r#"
         const [url, titleOpt, folderOpt] = arguments;
         const win = getMainWindow();
@@ -311,13 +339,5 @@ pub fn add(cfg: &ConnConfig, url: &str, title: Option<&str>, folder: Option<&str
         };
         "#,
         &[json!(url.trim()), json!(title), json!(folder)],
-    )?;
-
-    if cfg.json {
-        return print_json(&data);
-    }
-    let bm_title = data.get("title").and_then(Value::as_str).unwrap_or("");
-    let bm_url = data.get("url").and_then(Value::as_str).unwrap_or("");
-    println!("Bookmarked: {bm_title} <{bm_url}>");
-    Ok(())
+    )?)
 }

@@ -1024,7 +1024,7 @@ fn unix_native_host(
     use std::os::unix::fs::PermissionsExt;
     let mut msgs = Vec::new();
     let exe_path = std::env::current_exe()
-        .and_then(|p| std::fs::canonicalize(p))
+        .and_then(std::fs::canonicalize)
         .unwrap_or_else(|_| PathBuf::from("zenctl"));
     let exe_quoted = posix_single_quote(&exe_path.display().to_string());
     let wrapper_content = format!("#!/bin/sh\nexec {exe_quoted} native-host\n");

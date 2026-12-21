@@ -508,6 +508,20 @@ pub fn inspect(
     filter: Option<&str>,
     limit: usize,
 ) -> Result<()> {
+    let data = inspect_json(cfg, tab_id, filter, limit)?;
+    if cfg.json {
+        return print_json(&data);
+    }
+    println!("{}", format_inspect_output(&data));
+    Ok(())
+}
+
+pub(crate) fn inspect_json(
+    cfg: &ConnConfig,
+    tab_id: &str,
+    filter: Option<&str>,
+    limit: usize,
+) -> Result<Value> {
     let filter_json = serde_json::to_string(&filter.unwrap_or(""))?;
     let limit_val = limit.max(1);
     let frame_body = format!(
@@ -568,15 +582,23 @@ pub fn inspect(
         "#
     );
 
-    let data = run_page_frame_script(cfg, tab_id, &frame_body, 8_000)?;
-    if cfg.json {
-        return print_json(&data);
-    }
-    println!("{}", format_inspect_output(&data));
-    Ok(())
+    run_page_frame_script(cfg, tab_id, &frame_body, 8_000)
 }
 
 pub fn click(cfg: &ConnConfig, tab_id: &str, target: &str) -> Result<()> {
+    let data = click_json(cfg, tab_id, target)?;
+    if cfg.json {
+        return print_json(&data);
+    }
+    let tag = data
+        .pointer("/element/tag")
+        .and_then(Value::as_str)
+        .unwrap_or("element");
+    println!("Clicked {tag} ({target}) on tab {tab_id}.");
+    Ok(())
+}
+
+pub(crate) fn click_json(cfg: &ConnConfig, tab_id: &str, target: &str) -> Result<Value> {
     let parsed = parse_target(target)?;
     let spec_json = serde_json::to_string(&parsed.to_json())?;
     let frame_body = format!(
@@ -624,16 +646,7 @@ pub fn click(cfg: &ConnConfig, tab_id: &str, target: &str) -> Result<()> {
         "#
     );
 
-    let data = run_page_frame_script(cfg, tab_id, &frame_body, 8_000)?;
-    if cfg.json {
-        return print_json(&data);
-    }
-    let tag = data
-        .pointer("/element/tag")
-        .and_then(Value::as_str)
-        .unwrap_or("element");
-    println!("Clicked {tag} ({target}) on tab {tab_id}.");
-    Ok(())
+    run_page_frame_script(cfg, tab_id, &frame_body, 8_000)
 }
 
 pub fn type_text(
@@ -644,6 +657,26 @@ pub fn type_text(
     clear: bool,
     enter: bool,
 ) -> Result<()> {
+    let data = type_json(cfg, tab_id, target, text, clear, enter)?;
+    if cfg.json {
+        return print_json(&data);
+    }
+    println!(
+        "Typed {} char(s) into {target} on tab {tab_id}{}.",
+        text.chars().count(),
+        if enter { " + Enter" } else { "" }
+    );
+    Ok(())
+}
+
+pub(crate) fn type_json(
+    cfg: &ConnConfig,
+    tab_id: &str,
+    target: &str,
+    text: &str,
+    clear: bool,
+    enter: bool,
+) -> Result<Value> {
     let parsed = parse_target(target)?;
     let spec_json = serde_json::to_string(&parsed.to_json())?;
     let text_json = serde_json::to_string(text)?;
@@ -739,16 +772,7 @@ pub fn type_text(
         "#
     );
 
-    let data = run_page_frame_script(cfg, tab_id, &frame_body, 8_000)?;
-    if cfg.json {
-        return print_json(&data);
-    }
-    println!(
-        "Typed {} char(s) into {target} on tab {tab_id}{}.",
-        text.chars().count(),
-        if enter { " + Enter" } else { "" }
-    );
-    Ok(())
+    run_page_frame_script(cfg, tab_id, &frame_body, 8_000)
 }
 
 pub fn wait(
@@ -758,6 +782,22 @@ pub fn wait(
     selector: Option<&str>,
     timeout_secs: u64,
 ) -> Result<()> {
+    let data = wait_json(cfg, tab_id, text, selector, timeout_secs)?;
+    if cfg.json {
+        return print_json(&data);
+    }
+    let elapsed = data.get("elapsedMs").and_then(Value::as_u64).unwrap_or(0);
+    println!("Wait condition matched on tab {tab_id} in {elapsed}ms.");
+    Ok(())
+}
+
+pub(crate) fn wait_json(
+    cfg: &ConnConfig,
+    tab_id: &str,
+    text: Option<&str>,
+    selector: Option<&str>,
+    timeout_secs: u64,
+) -> Result<Value> {
     let text_needle = text.map(str::trim).filter(|s| !s.is_empty());
     let sel_needle = selector.map(str::trim).filter(|s| !s.is_empty());
     if text_needle.is_none() && sel_needle.is_none() {
@@ -812,16 +852,20 @@ pub fn wait(
         "#
     );
 
-    let data = run_page_frame_script(cfg, tab_id, &frame_body, timeout_ms + 3_000)?;
-    if cfg.json {
-        return print_json(&data);
-    }
-    let elapsed = data.get("elapsedMs").and_then(Value::as_u64).unwrap_or(0);
-    println!("Wait condition matched on tab {tab_id} in {elapsed}ms.");
-    Ok(())
+    run_page_frame_script(cfg, tab_id, &frame_body, timeout_ms + 3_000)
 }
 
 pub fn scroll(cfg: &ConnConfig, tab_id: &str, target: &str) -> Result<()> {
+    let data = scroll_json(cfg, tab_id, target)?;
+    if cfg.json {
+        return print_json(&data);
+    }
+    let y = data.get("scrollY").and_then(Value::as_i64).unwrap_or(0);
+    println!("Scrolled ({target}) on tab {tab_id} (scrollY={y}).");
+    Ok(())
+}
+
+pub(crate) fn scroll_json(cfg: &ConnConfig, tab_id: &str, target: &str) -> Result<Value> {
     let parsed = parse_scroll_target(target)?;
     let spec_json = match &parsed {
         ScrollTarget::Up => json!({ "mode": "up" }),
@@ -856,16 +900,19 @@ pub fn scroll(cfg: &ConnConfig, tab_id: &str, target: &str) -> Result<()> {
         "#
     );
 
-    let data = run_page_frame_script(cfg, tab_id, &frame_body, 8_000)?;
-    if cfg.json {
-        return print_json(&data);
-    }
-    let y = data.get("scrollY").and_then(Value::as_i64).unwrap_or(0);
-    println!("Scrolled ({target}) on tab {tab_id} (scrollY={y}).");
-    Ok(())
+    run_page_frame_script(cfg, tab_id, &frame_body, 8_000)
 }
 
 pub fn press(cfg: &ConnConfig, tab_id: &str, key: &str) -> Result<()> {
+    let data = press_json(cfg, tab_id, key)?;
+    if cfg.json {
+        return print_json(&data);
+    }
+    println!("Pressed {} on tab {tab_id}.", key.trim());
+    Ok(())
+}
+
+pub(crate) fn press_json(cfg: &ConnConfig, tab_id: &str, key: &str) -> Result<Value> {
     let trimmed = key.trim();
     if trimmed.is_empty() {
         bail!("Key name cannot be empty.");
@@ -926,12 +973,7 @@ pub fn press(cfg: &ConnConfig, tab_id: &str, key: &str) -> Result<()> {
         "#
     );
 
-    let data = run_page_frame_script(cfg, tab_id, &frame_body, 8_000)?;
-    if cfg.json {
-        return print_json(&data);
-    }
-    println!("Pressed {trimmed} on tab {tab_id}.");
-    Ok(())
+    run_page_frame_script(cfg, tab_id, &frame_body, 8_000)
 }
 
 const MAX_UPLOAD_FILE_BYTES: u64 = 50 * 1024 * 1024;
@@ -1006,6 +1048,26 @@ pub fn prepare_upload_files(paths: &[String]) -> Result<Vec<Value>> {
 }
 
 pub fn upload(cfg: &ConnConfig, tab_id: &str, target: &str, files: &[String]) -> Result<()> {
+    let data = upload_json(cfg, tab_id, target, files)?;
+    if cfg.json {
+        return print_json(&data);
+    }
+
+    let count = data
+        .get("uploadedCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(files.len() as u64);
+    let mode = data.get("mode").and_then(Value::as_str).unwrap_or("input");
+    println!("Uploaded {count} file(s) to {target} on tab {tab_id} (mode={mode}).");
+    Ok(())
+}
+
+pub(crate) fn upload_json(
+    cfg: &ConnConfig,
+    tab_id: &str,
+    target: &str,
+    files: &[String],
+) -> Result<Value> {
     let parsed = parse_target(target)?;
     let prepared = prepare_upload_files(files)?;
     let spec_json = parsed.to_json();
@@ -1184,22 +1246,21 @@ pub fn upload(cfg: &ConnConfig, tab_id: &str, target: &str, files: &[String]) ->
         }
     }
 
-    if cfg.json {
-        return print_json(&data);
-    }
-
-    let count = data
-        .get("uploadedCount")
-        .and_then(Value::as_u64)
-        .unwrap_or(prepared.len() as u64);
-    let mode = data.get("mode").and_then(Value::as_str).unwrap_or("input");
-    println!("Uploaded {count} file(s) to {target} on tab {tab_id} (mode={mode}).");
-    Ok(())
+    Ok(data)
 }
 
 pub fn navigate(cfg: &ConnConfig, tab_id: &str, url: &str) -> Result<()> {
+    let data = navigate_json(cfg, tab_id, url)?;
+    if cfg.json {
+        return print_json(&data);
+    }
+    println!("Navigated tab {tab_id} to {url}.");
+    Ok(())
+}
+
+pub(crate) fn navigate_json(cfg: &ConnConfig, tab_id: &str, url: &str) -> Result<Value> {
     validate_page_url(url)?;
-    let data = cfg.run_js(
+    Ok(cfg.run_js(
         r#"
         const [tabId, targetUrl] = arguments;
         const found = findTabById(tabId);
@@ -1225,17 +1286,21 @@ pub fn navigate(cfg: &ConnConfig, tab_id: &str, url: &str) -> Result<()> {
         };
         "#,
         &[json!(tab_id), json!(url.trim())],
-    )?;
-
-    if cfg.json {
-        return print_json(&data);
-    }
-    println!("Navigated tab {tab_id} to {url}.");
-    Ok(())
+    )?)
 }
 
 pub fn go_history(cfg: &ConnConfig, tab_id: &str, forward: bool) -> Result<()> {
-    let data = cfg.run_js(
+    let data = go_history_json(cfg, tab_id, forward)?;
+    if cfg.json {
+        return print_json(&data);
+    }
+    let dir = if forward { "forward" } else { "back" };
+    println!("Navigated {dir} on tab {tab_id}.");
+    Ok(())
+}
+
+pub(crate) fn go_history_json(cfg: &ConnConfig, tab_id: &str, forward: bool) -> Result<Value> {
+    Ok(cfg.run_js(
         r#"
         const [tabId, goForward] = arguments;
         const found = findTabById(tabId);
@@ -1269,17 +1334,32 @@ pub fn go_history(cfg: &ConnConfig, tab_id: &str, forward: bool) -> Result<()> {
         };
         "#,
         &[json!(tab_id), json!(forward)],
-    )?;
-
-    if cfg.json {
-        return print_json(&data);
-    }
-    let dir = if forward { "forward" } else { "back" };
-    println!("Navigated {dir} on tab {tab_id}.");
-    Ok(())
+    )?)
 }
 
 pub fn select_option(cfg: &ConnConfig, tab_id: &str, target: &str, option: &str) -> Result<()> {
+    let data = select_option_json(cfg, tab_id, target, option)?;
+    if cfg.json {
+        return print_json(&data);
+    }
+    let val = data
+        .get("selectedValue")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let label = data
+        .get("selectedLabel")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    println!("Selected {label:?} (value={val:?}) in {target} on tab {tab_id}.");
+    Ok(())
+}
+
+pub(crate) fn select_option_json(
+    cfg: &ConnConfig,
+    tab_id: &str,
+    target: &str,
+    option: &str,
+) -> Result<Value> {
     let parsed = parse_target(target)?;
     let opt_trimmed = option.trim();
     if opt_trimmed.is_empty() {
@@ -1342,20 +1422,7 @@ pub fn select_option(cfg: &ConnConfig, tab_id: &str, target: &str, option: &str)
         "#
     );
 
-    let data = run_page_frame_script(cfg, tab_id, &frame_body, 8_000)?;
-    if cfg.json {
-        return print_json(&data);
-    }
-    let val = data
-        .get("selectedValue")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let label = data
-        .get("selectedLabel")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    println!("Selected {label:?} (value={val:?}) in {target} on tab {tab_id}.");
-    Ok(())
+    run_page_frame_script(cfg, tab_id, &frame_body, 8_000)
 }
 
 pub fn extract(
@@ -1366,6 +1433,59 @@ pub fn extract(
     tables: bool,
     limit: usize,
 ) -> Result<()> {
+    let data = extract_json(cfg, tab_id, selector, links, tables, limit)?;
+    if cfg.json {
+        return print_json(&data);
+    }
+
+    let mut lines = Vec::new();
+    let title = data.get("title").and_then(Value::as_str).unwrap_or("");
+    let url = data.get("url").and_then(Value::as_str).unwrap_or("");
+    lines.push(format!("Page: {title} <{url}>"));
+
+    if let Some(arr) = data.get("links").and_then(Value::as_array) {
+        lines.push(format!("Links ({}):", arr.len()));
+        for (idx, item) in arr.iter().enumerate() {
+            let t = item.get("text").and_then(Value::as_str).unwrap_or("");
+            let h = item.get("href").and_then(Value::as_str).unwrap_or("");
+            lines.push(format!("  [{}] {} -> {}", idx + 1, t, h));
+        }
+    }
+    if let Some(tbls) = data.get("tables").and_then(Value::as_array) {
+        lines.push(format!("Tables ({}):", tbls.len()));
+        for (ti, tbl) in tbls.iter().enumerate() {
+            lines.push(format!("  Table #{}:", ti + 1));
+            if let Some(rows) = tbl.as_array() {
+                for row in rows {
+                    if let Some(cells) = row.as_array() {
+                        let row_str: Vec<&str> = cells.iter().filter_map(Value::as_str).collect();
+                        lines.push(format!("    | {} |", row_str.join(" | ")));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(matches) = data.get("matches").and_then(Value::as_array) {
+        lines.push(format!("Selector matches ({}):", matches.len()));
+        for (idx, m) in matches.iter().enumerate() {
+            if let Some(s) = m.as_str() {
+                lines.push(format!("  [{}] {}", idx + 1, s));
+            }
+        }
+    }
+
+    println!("{}", wrap_untrusted(&lines.join("\n")));
+    Ok(())
+}
+
+pub(crate) fn extract_json(
+    cfg: &ConnConfig,
+    tab_id: &str,
+    selector: Option<&str>,
+    links: bool,
+    tables: bool,
+    limit: usize,
+) -> Result<Value> {
     let want_links = links || (!tables && selector.is_none());
     let sel_json = serde_json::to_string(&selector.unwrap_or("").trim())?;
     let max_items = limit.max(1);
@@ -1448,49 +1568,7 @@ pub fn extract(
         "#
     );
 
-    let data = run_page_frame_script(cfg, tab_id, &frame_body, 10_000)?;
-    if cfg.json {
-        return print_json(&data);
-    }
-
-    let mut lines = Vec::new();
-    let title = data.get("title").and_then(Value::as_str).unwrap_or("");
-    let url = data.get("url").and_then(Value::as_str).unwrap_or("");
-    lines.push(format!("Page: {title} <{url}>"));
-
-    if let Some(arr) = data.get("links").and_then(Value::as_array) {
-        lines.push(format!("Links ({}):", arr.len()));
-        for (idx, item) in arr.iter().enumerate() {
-            let t = item.get("text").and_then(Value::as_str).unwrap_or("");
-            let h = item.get("href").and_then(Value::as_str).unwrap_or("");
-            lines.push(format!("  [{}] {} -> {}", idx + 1, t, h));
-        }
-    }
-    if let Some(tbls) = data.get("tables").and_then(Value::as_array) {
-        lines.push(format!("Tables ({}):", tbls.len()));
-        for (ti, tbl) in tbls.iter().enumerate() {
-            lines.push(format!("  Table #{}:", ti + 1));
-            if let Some(rows) = tbl.as_array() {
-                for row in rows {
-                    if let Some(cells) = row.as_array() {
-                        let row_str: Vec<&str> = cells.iter().filter_map(Value::as_str).collect();
-                        lines.push(format!("    | {} |", row_str.join(" | ")));
-                    }
-                }
-            }
-        }
-    }
-    if let Some(matches) = data.get("matches").and_then(Value::as_array) {
-        lines.push(format!("Selector matches ({}):", matches.len()));
-        for (idx, m) in matches.iter().enumerate() {
-            if let Some(s) = m.as_str() {
-                lines.push(format!("  [{}] {}", idx + 1, s));
-            }
-        }
-    }
-
-    println!("{}", wrap_untrusted(&lines.join("\n")));
-    Ok(())
+    run_page_frame_script(cfg, tab_id, &frame_body, 10_000)
 }
 
 #[cfg(test)]

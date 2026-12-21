@@ -1,4 +1,7 @@
+use crate::commands::bookmarks::{add_json as bm_add_json, search_json as bm_search_json};
 use crate::commands::extras::decode_base64;
+use crate::commands::media_history::downloads_json;
+use crate::commands::page;
 use crate::commands::snapshots::{restore_snapshot_internal, save_snapshot_internal};
 use crate::commands::ConnConfig;
 use crate::js::{icon_to_href, validate_open_url};
@@ -277,6 +280,190 @@ fn mcp_tools(allow_eval: bool) -> Value {
                     "folder": { "type": "string" }
                 }
             }
+        },
+        {
+            "name": "zen_page_inspect",
+            "description": "List visible interactive DOM elements (including Shadow DOM) with numeric refs [1], [2], ... in a loaded HTTP(S) tab.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tabId": { "type": "string" },
+                    "filter": { "type": "string" },
+                    "limit": { "type": "integer", "default": 80 }
+                },
+                "required": ["tabId"]
+            }
+        },
+        {
+            "name": "zen_page_click",
+            "description": "Click an element by numeric ref (from zen_page_inspect) or CSS selector.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tabId": { "type": "string" },
+                    "target": { "type": "string" }
+                },
+                "required": ["tabId", "target"]
+            }
+        },
+        {
+            "name": "zen_page_type",
+            "description": "Type text into an input, textarea, or contenteditable element.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tabId": { "type": "string" },
+                    "target": { "type": "string" },
+                    "text": { "type": "string" },
+                    "clear": { "type": "boolean", "default": false },
+                    "enter": { "type": "boolean", "default": false }
+                },
+                "required": ["tabId", "target", "text"]
+            }
+        },
+        {
+            "name": "zen_page_wait",
+            "description": "Wait until text or a CSS selector appears in the page DOM.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tabId": { "type": "string" },
+                    "text": { "type": "string" },
+                    "selector": { "type": "string" },
+                    "timeout": { "type": "integer", "default": 10 }
+                },
+                "required": ["tabId"]
+            }
+        },
+        {
+            "name": "zen_page_scroll",
+            "description": "Scroll a page (up|down|top|bottom) or scroll an element into view.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tabId": { "type": "string" },
+                    "target": { "type": "string" }
+                },
+                "required": ["tabId", "target"]
+            }
+        },
+        {
+            "name": "zen_page_press",
+            "description": "Dispatch a keyboard key event (Enter, Escape, Space, Tab, etc.) on the active element.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tabId": { "type": "string" },
+                    "key": { "type": "string" }
+                },
+                "required": ["tabId", "key"]
+            }
+        },
+        {
+            "name": "zen_page_upload",
+            "description": "Upload local files to an <input type=\"file\"> or HTML5 drag-and-drop zone.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tabId": { "type": "string" },
+                    "target": { "type": "string" },
+                    "files": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["tabId", "target", "files"]
+            }
+        },
+        {
+            "name": "zen_page_navigate",
+            "description": "Navigate an existing tab to a new HTTP(S) URL without switching active tab.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tabId": { "type": "string" },
+                    "url": { "type": "string" }
+                },
+                "required": ["tabId", "url"]
+            }
+        },
+        {
+            "name": "zen_page_back",
+            "description": "Navigate back in tab history.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "tabId": { "type": "string" } },
+                "required": ["tabId"]
+            }
+        },
+        {
+            "name": "zen_page_forward",
+            "description": "Navigate forward in tab history.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "tabId": { "type": "string" } },
+                "required": ["tabId"]
+            }
+        },
+        {
+            "name": "zen_page_select",
+            "description": "Select an option in a <select> element by value, label, or substring.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tabId": { "type": "string" },
+                    "target": { "type": "string" },
+                    "option": { "type": "string" }
+                },
+                "required": ["tabId", "target", "option"]
+            }
+        },
+        {
+            "name": "zen_page_extract",
+            "description": "Extract links, tables, or selector text from the deep DOM.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tabId": { "type": "string" },
+                    "selector": { "type": "string" },
+                    "links": { "type": "boolean", "default": false },
+                    "tables": { "type": "boolean", "default": false },
+                    "limit": { "type": "integer", "default": 50 }
+                },
+                "required": ["tabId"]
+            }
+        },
+        {
+            "name": "zen_downloads",
+            "description": "List recent downloads with their local file paths.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "default": 20 },
+                    "query": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "zen_bookmarks_search",
+            "description": "Search Firefox/Zen bookmarks by title or URL.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer", "default": 30 }
+                }
+            }
+        },
+        {
+            "name": "zen_bookmarks_add",
+            "description": "Add a bookmark (optionally inside a folder).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string" },
+                    "title": { "type": "string" },
+                    "folder": { "type": "string" }
+                },
+                "required": ["url"]
+            }
         }
     ]);
     if allow_eval {
@@ -425,13 +612,24 @@ fn call_tool(cfg: &ConnConfig, name: &str, args: &Value, allow_eval: bool) -> an
             const wsId = wsQ ? resolveWorkspace(win, wsQ).uuid : null;
             const fId = fQ ? findFolderByIdOrQuery(fQ, wsId).folder.id : null;
             const q = search ? String(search).toLowerCase() : null;
-            return listAllTabs(wsId, null).filter(t => {
-              if (fId && t.folderId !== fId) return false;
-              if (pinned && !t.pinned) return false;
-              if (unloaded && !t.unloaded) return false;
-              if (q && !(`${t.title}\n${t.url}`.toLowerCase().includes(q))) return false;
-              return true;
-            });
+            const wins = getBrowserWindows();
+            const out = [];
+            for (let i = 0; i < wins.length; i++) {
+              const w = wins[i];
+              const wsMap = makeWsNameMap(w);
+              for (const tab of getWindowTabs(w)) {
+                if (tab.hasAttribute("zen-empty-tab") || tab.closing) continue;
+                const tabWsId = tab.getAttribute("zen-workspace-id") || null;
+                if (wsId !== null && tabWsId !== wsId) continue;
+                if (fId !== null && !tabBelongsToFolderRecursive(tab, fId)) continue;
+                const t = serializeTab(tab, i, wsMap);
+                if (pinned && !t.pinned) continue;
+                if (unloaded && !t.unloaded) continue;
+                if (q && !(`${t.title}\n${t.url}`.toLowerCase().includes(q))) continue;
+                out.push(t);
+              }
+            }
+            return out;
             "#,
             &[
                 args.get("workspace").cloned().unwrap_or(Value::Null),
@@ -451,6 +649,10 @@ fn call_tool(cfg: &ConnConfig, name: &str, args: &Value, allow_eval: bool) -> an
                 if (!found) throw new Error(`Tab not found: ${tabId}`);
                 const { win, tab } = found;
                 if (tab.hasAttribute("pending")) throw new Error(`Tab ${tabId} is unloaded.`);
+                const tabUrl = tab.linkedBrowser?.currentURI?.spec || "";
+                if (!/^https?:\/\//i.test(tabUrl)) {
+                  throw new Error(`Refusing to read privileged or non-HTTP(S) tab URL: ${tabUrl || "(empty)"}`);
+                }
                 const mm = tab.linkedBrowser?.messageManager;
                 if (!mm) throw new Error("No messageManager.");
                 const msgId = "zenctl-mcp-read-" + Date.now() + "-" + Math.random();
@@ -472,26 +674,34 @@ fn call_tool(cfg: &ConnConfig, name: &str, args: &Value, allow_eval: bool) -> an
             Ok(cfg.run_js(
                 r#"
                 const [qRaw, wsQ, maxMatches] = arguments;
-                const win = getMainWindow();
-                const wsId = wsQ ? resolveWorkspace(win, wsQ).uuid : null;
+                const mainWin = getMainWindow();
+                const wsId = wsQ ? resolveWorkspace(mainWin, wsQ).uuid : null;
                 const q = String(qRaw || "").toLowerCase();
                 if (!q) throw new Error("Empty query.");
+                const wins = getBrowserWindows();
                 const matches = [];
-                for (const tab of getWindowTabs(win)) {
+                for (let i = 0; i < wins.length; i++) {
+                  const win = wins[i];
+                  const wsMap = makeWsNameMap(win);
+                  for (const tab of getWindowTabs(win)) {
+                    if (matches.length >= maxMatches) break;
+                    if (tab.hasAttribute("zen-empty-tab") || tab.closing || tab.hasAttribute("pending")) continue;
+                    if (wsId && tab.getAttribute("zen-workspace-id") !== wsId) continue;
+                    const url = tab.linkedBrowser?.currentURI?.spec || "";
+                    if (/^(about:|chrome:|moz-extension:|file:)/.test(url)) continue;
+                    const mm = tab.linkedBrowser?.messageManager;
+                    if (!mm) continue;
+                    const msgId = "zenctl-mcp-s-" + Date.now() + "-" + Math.random();
+                    const hit = await new Promise((resolve) => {
+                      const t = win.setTimeout(() => { mm.removeMessageListener(msgId, onMsg); resolve(null); }, 1500);
+                      function onMsg(msg) { win.clearTimeout(t); mm.removeMessageListener(msgId, onMsg); resolve(msg.data); }
+                      mm.addMessageListener(msgId, onMsg);
+                      const script = `const txt=content.document.body?.innerText||"";const i=txt.toLowerCase().indexOf(${JSON.stringify(q)});sendAsyncMessage(${JSON.stringify(msgId)},i>=0?{matched:true,snippet:txt.slice(Math.max(0,i-60),i+120).replace(/\\s+/g," ").trim()}:{matched:false});`;
+                      try { mm.loadFrameScript("data:application/javascript;charset=utf-8," + encodeURIComponent(script), false); } catch (_) { win.clearTimeout(t); mm.removeMessageListener(msgId, onMsg); resolve(null); }
+                    });
+                    if (hit?.matched) matches.push({ tab: serializeTab(tab, i, wsMap), snippet: hit.snippet });
+                  }
                   if (matches.length >= maxMatches) break;
-                  if (tab.hasAttribute("zen-empty-tab") || tab.closing || tab.hasAttribute("pending")) continue;
-                  if (wsId && tab.getAttribute("zen-workspace-id") !== wsId) continue;
-                  const mm = tab.linkedBrowser?.messageManager;
-                  if (!mm) continue;
-                  const msgId = "zenctl-mcp-s-" + Date.now() + "-" + Math.random();
-                  const hit = await new Promise((resolve) => {
-                    const t = win.setTimeout(() => { mm.removeMessageListener(msgId, onMsg); resolve(null); }, 1500);
-                    function onMsg(msg) { win.clearTimeout(t); mm.removeMessageListener(msgId, onMsg); resolve(msg.data); }
-                    mm.addMessageListener(msgId, onMsg);
-                    const script = `const txt=content.document.body?.innerText||"";const i=txt.toLowerCase().indexOf(${JSON.stringify(q)});sendAsyncMessage(${JSON.stringify(msgId)},i>=0?{matched:true,snippet:txt.slice(Math.max(0,i-60),i+120).replace(/\\s+/g," ").trim()}:{matched:false});`;
-                    try { mm.loadFrameScript("data:application/javascript;charset=utf-8," + encodeURIComponent(script), false); } catch (_) { win.clearTimeout(t); mm.removeMessageListener(msgId, onMsg); resolve(null); }
-                  });
-                  if (hit?.matched) matches.push({ tab: serializeTab(tab, 0, makeWsNameMap(win)), snippet: hit.snippet });
                 }
                 return matches;
                 "#,
@@ -969,6 +1179,99 @@ fn call_tool(cfg: &ConnConfig, name: &str, args: &Value, allow_eval: bool) -> an
                 args.get("folder").cloned().unwrap_or(Value::Null),
             ],
         )?),
+        "zen_page_inspect" => {
+            let tab_id = args.get("tabId").and_then(Value::as_str).unwrap_or("");
+            let filter = args.get("filter").and_then(Value::as_str);
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(80) as usize;
+            page::inspect_json(cfg, tab_id, filter, limit)
+        }
+        "zen_page_click" => {
+            let tab_id = args.get("tabId").and_then(Value::as_str).unwrap_or("");
+            let target = args.get("target").and_then(Value::as_str).unwrap_or("");
+            page::click_json(cfg, tab_id, target)
+        }
+        "zen_page_type" => {
+            let tab_id = args.get("tabId").and_then(Value::as_str).unwrap_or("");
+            let target = args.get("target").and_then(Value::as_str).unwrap_or("");
+            let text = args.get("text").and_then(Value::as_str).unwrap_or("");
+            let clear = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
+            let enter = args.get("enter").and_then(Value::as_bool).unwrap_or(false);
+            page::type_json(cfg, tab_id, target, text, clear, enter)
+        }
+        "zen_page_wait" => {
+            let tab_id = args.get("tabId").and_then(Value::as_str).unwrap_or("");
+            let text = args.get("text").and_then(Value::as_str);
+            let selector = args.get("selector").and_then(Value::as_str);
+            let timeout = args.get("timeout").and_then(Value::as_u64).unwrap_or(10);
+            page::wait_json(cfg, tab_id, text, selector, timeout)
+        }
+        "zen_page_scroll" => {
+            let tab_id = args.get("tabId").and_then(Value::as_str).unwrap_or("");
+            let target = args.get("target").and_then(Value::as_str).unwrap_or("");
+            page::scroll_json(cfg, tab_id, target)
+        }
+        "zen_page_press" => {
+            let tab_id = args.get("tabId").and_then(Value::as_str).unwrap_or("");
+            let key = args.get("key").and_then(Value::as_str).unwrap_or("");
+            page::press_json(cfg, tab_id, key)
+        }
+        "zen_page_upload" => {
+            let tab_id = args.get("tabId").and_then(Value::as_str).unwrap_or("");
+            let target = args.get("target").and_then(Value::as_str).unwrap_or("");
+            let files: Vec<String> = args
+                .get("files")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            page::upload_json(cfg, tab_id, target, &files)
+        }
+        "zen_page_navigate" => {
+            let tab_id = args.get("tabId").and_then(Value::as_str).unwrap_or("");
+            let url = args.get("url").and_then(Value::as_str).unwrap_or("");
+            page::navigate_json(cfg, tab_id, url)
+        }
+        "zen_page_back" => {
+            let tab_id = args.get("tabId").and_then(Value::as_str).unwrap_or("");
+            page::go_history_json(cfg, tab_id, false)
+        }
+        "zen_page_forward" => {
+            let tab_id = args.get("tabId").and_then(Value::as_str).unwrap_or("");
+            page::go_history_json(cfg, tab_id, true)
+        }
+        "zen_page_select" => {
+            let tab_id = args.get("tabId").and_then(Value::as_str).unwrap_or("");
+            let target = args.get("target").and_then(Value::as_str).unwrap_or("");
+            let option = args.get("option").and_then(Value::as_str).unwrap_or("");
+            page::select_option_json(cfg, tab_id, target, option)
+        }
+        "zen_page_extract" => {
+            let tab_id = args.get("tabId").and_then(Value::as_str).unwrap_or("");
+            let selector = args.get("selector").and_then(Value::as_str);
+            let links = args.get("links").and_then(Value::as_bool).unwrap_or(false);
+            let tables = args.get("tables").and_then(Value::as_bool).unwrap_or(false);
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
+            page::extract_json(cfg, tab_id, selector, links, tables, limit)
+        }
+        "zen_downloads" => {
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
+            let query = args.get("query").and_then(Value::as_str);
+            downloads_json(cfg, limit, query)
+        }
+        "zen_bookmarks_search" => {
+            let query = args.get("query").and_then(Value::as_str);
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(30) as usize;
+            bm_search_json(cfg, query, limit)
+        }
+        "zen_bookmarks_add" => {
+            let url = args.get("url").and_then(Value::as_str).unwrap_or("");
+            let title = args.get("title").and_then(Value::as_str);
+            let folder = args.get("folder").and_then(Value::as_str);
+            bm_add_json(cfg, url, title, folder)
+        }
         "zen_eval" => {
             if !allow_eval {
                 bail!("zen_eval is disabled by default; start `zenctl mcp --allow-eval` to enable it");
@@ -1114,9 +1417,12 @@ mod tests {
         )
         .unwrap();
         let tools = list_resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 23);
+        assert_eq!(tools.len(), 38);
         assert!(tools.iter().any(|t| t["name"] == "zen_read_tab"));
         assert!(tools.iter().any(|t| t["name"] == "zen_snapshot"));
+        assert!(tools.iter().any(|t| t["name"] == "zen_page_inspect"));
+        assert!(tools.iter().any(|t| t["name"] == "zen_downloads"));
+        assert!(tools.iter().any(|t| t["name"] == "zen_bookmarks_search"));
         assert!(!tools.iter().any(|t| t["name"] == "zen_eval"));
     }
 
@@ -1143,7 +1449,7 @@ mod tests {
         )
         .unwrap();
         let tools = list_enabled["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 24);
+        assert_eq!(tools.len(), 39);
         assert!(tools.iter().any(|t| t["name"] == "zen_eval"));
     }
 
