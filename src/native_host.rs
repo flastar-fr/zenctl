@@ -1,3 +1,5 @@
+use crate::commands::snapshots::{restore_snapshot_internal, save_snapshot_internal};
+use crate::commands::ConnConfig;
 use crate::js::JS_HELPERS;
 use crate::marionette::{is_reachable, MarionetteClient};
 use anyhow::{Context, Result};
@@ -38,15 +40,16 @@ IMPORTANT execution rules:
 
 Quick reference:
 - `"{bin_path}" --json status | workspaces | folders [--ws WS] | tabs [--ws WS] [--folder FOLDER] [--search TEXT]`
-- `"{bin_path}" switch-ws <WS>` | `"{bin_path}" unload-ws <WS | --other>`
+- `"{bin_path}" read <TAB_ID> [--max-chars 12000]` | `search-content <QUERY> [--ws WS]`
+- `"{bin_path}" switch-ws <WS>` | `unload-ws <WS | --other>` | `ws-create/rename/reorder/delete`
 - `"{bin_path}" open <URL...> [--ws WS] [--folder FOLDER] [--bg] [--pin]`
 - `"{bin_path}" close [<TAB_ID...> | --match TEXT] [--ws WS] [--folder FOLDER] [--dry-run]`
-- `"{bin_path}" activate <TAB_ID>` | `"{bin_path}" move <TAB_ID...> --to <WS>`
-- `"{bin_path}" pin <TAB_ID...> | unpin <TAB_ID...> | reload <TAB_ID...> | unload <TAB_ID...>`
+- `"{bin_path}" activate <TAB_ID>` | `move <TAB_ID...> --to <WS>` | `dedupe [--ws WS] [--dry-run]` | `sort [--ws WS] [--by domain|title|url]`
+- `"{bin_path}" split <TAB_IDS...> [--layout vertical|horizontal|grid]` | `unsplit [<TAB_ID>]`
+- `"{bin_path}" pin/unpin/reload/unload/essential-add/essential-remove <TAB_ID...>`
 - `"{bin_path}" folder create <NAME> [TAB_ID...] [--ws WS] [--parent FOLDER] [--icon EMOJI|URL] [--collapsed]`
-- `"{bin_path}" folder add <FOLDER> <TAB_ID...>` | `"{bin_path}" folder remove <TAB_ID...> [--unpin]`
-- `"{bin_path}" folder rename <FOLDER> <NEW_NAME>` | `"{bin_path}" folder icon <FOLDER> [<EMOJI|URL> | --clear]`
-- `"{bin_path}" folder move <FOLDER> --to <WS>` | `collapse/expand [<FOLDER> | --all]` | `unload <FOLDER>` | `delete <FOLDER> [--keep-tabs]`
+- `"{bin_path}" folder add/remove/rename/icon/move/collapse/expand/unload/delete/export-bookmarks/import-bookmarks`
+- `"{bin_path}" snapshot save/list/show/restore/delete`
 - `"{bin_path}" eval '<JS body returning JSON>' [--arg <JSON>...]` (privileged chrome JS)
 
 Safety reminder: `folder delete <FOLDER>` closes its tabs unless `--keep-tabs` is passed."#
@@ -442,11 +445,21 @@ fn compose_prompt(
     context: Option<&Value>,
     bin_path: &str,
     live_snapshot: Option<&str>,
+    custom_instructions: Option<&str>,
     is_first_turn: bool,
 ) -> String {
     let mut sections: Vec<String> = Vec::new();
     if is_first_turn {
         sections.push(build_system_prompt(bin_path));
+    }
+    if let Some(custom) = custom_instructions {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            sections.push(format!(
+                "User custom instructions (always follow):\n{}",
+                truncate_utf8(trimmed, 4000)
+            ));
+        }
     }
     if let Some(snap) = live_snapshot {
         if !snap.trim().is_empty() {
@@ -675,6 +688,66 @@ pub fn run_native_host(host: String, port: u16, timeout: u64) -> Result<()> {
                     );
                 }
             }
+            "list_tabs" => {
+                let tabs = MarionetteClient::connect(&host, port, timeout)
+                    .ok()
+                    .and_then(|mut c| {
+                        c.exec_chrome_js(
+                            &format!(
+                                "{JS_HELPERS}\nreturn listAllTabs().map(t => ({{\n\
+                                 id: t.id, title: t.title, url: t.url, workspaceName: t.workspaceName,\n\
+                                 pinned: t.pinned, active: t.active\n\
+                                 }}));"
+                            ),
+                            &[],
+                        )
+                        .ok()
+                    })
+                    .unwrap_or_else(|| json!([]));
+                send_msg(
+                    &stdout,
+                    json!({
+                        "type": "tabs_list",
+                        "id": id,
+                        "tabs": tabs,
+                    }),
+                );
+            }
+            "restore_last_snapshot" => {
+                let cfg = ConnConfig {
+                    host: host.clone(),
+                    port,
+                    timeout,
+                    json: true,
+                };
+                match restore_snapshot_internal(&cfg, "auto-before-prompt", None) {
+                    Ok(res) => {
+                        let snapshot = fetch_zen_snapshot(&host, port, timeout);
+                        send_msg(
+                            &stdout,
+                            json!({
+                                "type": "undo_result",
+                                "id": id,
+                                "ok": true,
+                                "restoredCount": res["restoredCount"],
+                                "status": snapshot.as_ref().and_then(|s| s.get("status")).cloned().unwrap_or(Value::Null),
+                                "workspaces": snapshot.as_ref().and_then(|s| s.get("workspaces")).cloned().unwrap_or(json!([])),
+                            }),
+                        );
+                    }
+                    Err(err) => {
+                        send_msg(
+                            &stdout,
+                            json!({
+                                "type": "undo_result",
+                                "id": id,
+                                "ok": false,
+                                "error": format!("{err:#}"),
+                            }),
+                        );
+                    }
+                }
+            }
             "prompt" => {
                 let run_id = msg
                     .get("id")
@@ -728,7 +801,20 @@ pub fn run_native_host(host: String, port: u16, timeout: u64) -> Result<()> {
                     .filter(|s| !s.trim().is_empty())
                     .map(str::to_string);
                 let context = msg.get("context").cloned();
+                let custom_instructions = msg
+                    .get("customInstructions")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
                 let is_first_turn = conversation_id.is_none();
+                if matches!(mode.as_str(), "auto" | "accept-edits") {
+                    let cfg = ConnConfig {
+                        host: host.clone(),
+                        port,
+                        timeout,
+                        json: true,
+                    };
+                    let _ = save_snapshot_internal(&cfg, Some("auto-before-prompt"));
+                }
                 let bin_path = zenctl_exe_path();
                 let live_snapshot = fetch_compact_prompt_snapshot(&host, port, timeout);
                 let composed = compose_prompt(
@@ -736,6 +822,7 @@ pub fn run_native_host(host: String, port: u16, timeout: u64) -> Result<()> {
                     context.as_ref(),
                     &bin_path,
                     live_snapshot.as_deref(),
+                    custom_instructions.as_deref(),
                     is_first_turn,
                 );
 
@@ -1108,10 +1195,12 @@ mod tests {
             None,
             "/home/user/progs/zenctl",
             Some("Live Zen Browser snapshot:\nTabs (1 total): ..."),
+            Some("Always prefer French."),
             true,
         );
         assert!(composed.contains("\"/home/user/progs/zenctl\""));
         assert!(composed.contains("Live Zen Browser snapshot:"));
+        assert!(composed.contains("Always prefer French."));
         assert!(composed.contains("NEVER close, move, unload, or unpin pinned tabs"));
         assert!(composed.contains("Ferme Dux"));
     }
