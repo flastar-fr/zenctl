@@ -7,7 +7,7 @@ CLI tool written in Rust to control **Zen Browser** (tabs, workspaces, tab folde
 - **Cross-platform `init` & `launch`**: configures Zen Browser to start with `--marionette` and `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1` on Linux (native & Flatpak `.desktop`), Windows (user env + `.lnk` shortcuts), and macOS (LaunchAgent + wrapper), registers the Native Messaging host, and installs idempotent `userChrome.css` / `user.js` tweaks (hides the Marionette robot indicator and makes the extension sidebar smoothly resizable).
 - **Full workspace visibility**: uses `gZenWorkspaces.allStoredTabs` and persistent tab IDs, so unloaded tabs in inactive workspaces are listed and controllable just like active tabs.
 - **Tab folders & bookmarks**: list, create (including subfolders and custom emoji/URL icons), add/remove tabs, rename, move across workspaces, collapse/expand, unload, delete (with `--keep-tabs`), and export/import with Firefox/Zen bookmarks.
-- **Content reading, split views, dedupe, sort & snapshots**: `read`, `search-content`, `split`/`unsplit`, `essential-add`/`essential-remove`, `dedupe`, `sort`, `ws-create`/`ws-rename`/`ws-reorder`/`ws-delete`, and non-destructive `snapshot save/restore` (plus automatic pre-prompt undo in the extension).
+- **Content reading & page automation**: `read`, `search-content`, and `page` (`inspect`, `click`, `type`, `wait`, `scroll`, `press` with Shadow DOM support on HTTP/HTTPS tabs), plus `split`/`unsplit`, `essential-add`/`essential-remove`, `dedupe`, `sort`, `ws-create`/`ws-rename`/`ws-reorder`/`ws-delete`, and non-destructive `snapshot save/restore` (plus automatic pre-prompt undo in the extension).
 - **Audio, history, screenshots, containers, compact mode & Markdown**: `audio`, `mute`, `media`, `history`, `closed`/`reopen`, `screenshot`, `containers`/`container-create` (`--container` on `open`), `compact`, and `export-md`.
 - **Stdio MCP Server**: `zenctl mcp` exposes 24 Zen tools over JSON-RPC 2.0 (`agy mcp add zenctl -- zenctl mcp`).
 - **Right-click Context Menu**: the extension adds a **Zenctl AI** context menu on pages, selections, and links (summarize page, explain selection, organize into folder, open link in Split View).
@@ -63,6 +63,12 @@ zenctl folder add "Research" <TAB_ID_3>
 zenctl folder rename "Research" "Deep Dive"
 zenctl folder collapse "Deep Dive"
 zenctl folder delete "Deep Dive" --keep-tabs
+
+# Page DOM interaction (HTTP/HTTPS tabs, Shadow DOM supported)
+zenctl page inspect <TAB_ID> --filter "Save"
+zenctl page click <TAB_ID> 1
+zenctl page type <TAB_ID> "input[name=q]" "lofi beats" --clear --enter
+zenctl page wait <TAB_ID> --text "Saved" --timeout 10
 
 # Privileged chrome JS escape hatch
 zenctl eval 'return getWindowTabs(win).length;'

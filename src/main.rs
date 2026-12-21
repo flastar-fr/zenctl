@@ -7,9 +7,9 @@ mod native_host;
 mod setup;
 
 use clap::Parser;
-use cli::{Cli, Command, FolderCommand, SnapshotCommand};
+use cli::{Cli, Command, FolderCommand, PageCommand, SnapshotCommand};
 use commands::{
-    bookmarks, eval, extras, folders, media_history, self_update, snapshots, status, tabs,
+    bookmarks, eval, extras, folders, media_history, page, self_update, snapshots, status, tabs,
     workspaces, ConnConfig,
 };
 use marionette::MarionetteError;
@@ -56,6 +56,12 @@ Folders:
   zenctl folder collapse [<FOLDER> | --all] | expand [<FOLDER> | --all]
   zenctl folder unload <FOLDER>
   zenctl folder delete <FOLDER> [--keep-tabs]
+
+Page interaction (HTTP/HTTPS tabs, traverses Shadow DOM):
+  zenctl page inspect <TAB_ID> [--filter TEXT] [--limit 80]
+  zenctl page click <TAB_ID> <REF|SELECTOR> | type <TAB_ID> <REF|SELECTOR> <TEXT> [--clear] [--enter]
+  zenctl page wait <TAB_ID> [--text TEXT] [--selector SEL] [--timeout 10]
+  zenctl page scroll <TAB_ID> <up|down|top|bottom|REF|SELECTOR> | press <TAB_ID> <KEY>
 
 Escape hatch (privileged chrome JS):
   zenctl eval '<JS body returning JSON>' [--arg <JSON>...]
@@ -318,6 +324,29 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
             SnapshotCommand::Show { name } => snapshots::show(cfg, &name),
             SnapshotCommand::Restore { name, ws } => snapshots::restore(cfg, &name, ws.as_deref()),
             SnapshotCommand::Delete { name } => snapshots::delete(cfg, &name),
+        },
+        Command::Page { command } => match command {
+            PageCommand::Inspect {
+                tab_id,
+                filter,
+                limit,
+            } => page::inspect(cfg, &tab_id, filter.as_deref(), limit),
+            PageCommand::Click { tab_id, target } => page::click(cfg, &tab_id, &target),
+            PageCommand::Type {
+                tab_id,
+                target,
+                text,
+                clear,
+                enter,
+            } => page::type_text(cfg, &tab_id, &target, &text, clear, enter),
+            PageCommand::Wait {
+                tab_id,
+                text,
+                selector,
+                timeout,
+            } => page::wait(cfg, &tab_id, text.as_deref(), selector.as_deref(), timeout),
+            PageCommand::Scroll { tab_id, target } => page::scroll(cfg, &tab_id, &target),
+            PageCommand::Press { tab_id, key } => page::press(cfg, &tab_id, &key),
         },
         Command::Eval { js, args } => eval::eval(cfg, &js, &args),
         Command::NativeHost => native_host::run_native_host(cfg.host.clone(), cfg.port, cfg.timeout),

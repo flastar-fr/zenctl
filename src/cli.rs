@@ -430,6 +430,12 @@ pub enum Command {
         command: SnapshotCommand,
     },
 
+    /// Interact with the DOM of a loaded HTTP(S) tab (inspect, click, type, wait, scroll, press)
+    Page {
+        #[command(subcommand)]
+        command: PageCommand,
+    },
+
     /// Execute arbitrary async-capable JavaScript in Zen's privileged chrome context
     Eval {
         /// JavaScript body (`win`, `gBrowser`, `gZenWorkspaces`, `gZenFolders`, `Services`, and helpers are in scope)
@@ -623,6 +629,76 @@ pub enum SnapshotCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+pub enum PageCommand {
+    /// List visible interactive elements (buttons, links, inputs, Shadow DOM) with numeric refs
+    Inspect {
+        /// Tab ID (from `zenctl tabs`)
+        tab_id: String,
+        /// Case-insensitive substring filter on element text, label, role, or href
+        #[arg(long)]
+        filter: Option<String>,
+        /// Maximum number of elements to return
+        #[arg(long, default_value_t = 80)]
+        limit: usize,
+    },
+
+    /// Click an element by numeric ref (from `inspect`) or CSS selector
+    Click {
+        /// Tab ID (from `zenctl tabs`)
+        tab_id: String,
+        /// Element reference (e.g. "1", "[1]", "@1") or CSS selector
+        target: String,
+    },
+
+    /// Type text into an input, textarea, or contenteditable element
+    Type {
+        /// Tab ID (from `zenctl tabs`)
+        tab_id: String,
+        /// Element reference (e.g. "1", "[1]", "@1") or CSS selector
+        target: String,
+        /// Text to enter
+        text: String,
+        /// Clear existing text before typing
+        #[arg(long)]
+        clear: bool,
+        /// Press Enter after typing
+        #[arg(long)]
+        enter: bool,
+    },
+
+    /// Wait until text or a CSS selector appears in the page DOM
+    Wait {
+        /// Tab ID (from `zenctl tabs`)
+        tab_id: String,
+        /// Case-insensitive text substring to wait for
+        #[arg(long)]
+        text: Option<String>,
+        /// CSS selector to wait for (traverses Shadow DOM)
+        #[arg(long)]
+        selector: Option<String>,
+        /// Maximum seconds to wait
+        #[arg(long, default_value_t = 10)]
+        timeout: u64,
+    },
+
+    /// Scroll the page (up|down|top|bottom) or scroll an element into view
+    Scroll {
+        /// Tab ID (from `zenctl tabs`)
+        tab_id: String,
+        /// Direction ("up", "down", "top", "bottom") or element ref/CSS selector
+        target: String,
+    },
+
+    /// Press a keyboard key on the currently focused element (e.g. Enter, Escape, Space, Tab)
+    Press {
+        /// Tab ID (from `zenctl tabs`)
+        tab_id: String,
+        /// Key name (e.g. Enter, Escape, Space, Tab, ArrowDown, a)
+        key: String,
+    },
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -711,5 +787,81 @@ mod tests {
             }
             _ => panic!("unexpected command variant"),
         }
+    }
+
+    #[test]
+    fn parses_page_subcommands() {
+        let inspect = Cli::try_parse_from([
+            "zenctl", "--json", "page", "inspect", "tab-1", "--filter", "Save", "--limit", "25",
+        ])
+        .unwrap();
+        assert!(inspect.json);
+        assert!(matches!(
+            inspect.command,
+            Command::Page {
+                command: PageCommand::Inspect {
+                    ref tab_id,
+                    filter: Some(ref f),
+                    limit: 25
+                }
+            } if tab_id == "tab-1" && f == "Save"
+        ));
+
+        let click = Cli::try_parse_from(["zenctl", "page", "click", "tab-1", "3"]).unwrap();
+        assert!(matches!(
+            click.command,
+            Command::Page {
+                command: PageCommand::Click { ref tab_id, ref target }
+            } if tab_id == "tab-1" && target == "3"
+        ));
+
+        let typed = Cli::try_parse_from([
+            "zenctl", "page", "type", "tab-1", "@2", "hello", "--clear", "--enter",
+        ])
+        .unwrap();
+        assert!(matches!(
+            typed.command,
+            Command::Page {
+                command: PageCommand::Type {
+                    ref tab_id,
+                    ref target,
+                    ref text,
+                    clear: true,
+                    enter: true
+                }
+            } if tab_id == "tab-1" && target == "@2" && text == "hello"
+        ));
+
+        let wait = Cli::try_parse_from([
+            "zenctl", "page", "wait", "tab-1", "--text", "Saved", "--timeout", "15",
+        ])
+        .unwrap();
+        assert!(matches!(
+            wait.command,
+            Command::Page {
+                command: PageCommand::Wait {
+                    ref tab_id,
+                    text: Some(ref t),
+                    selector: None,
+                    timeout: 15
+                }
+            } if tab_id == "tab-1" && t == "Saved"
+        ));
+
+        let scroll = Cli::try_parse_from(["zenctl", "page", "scroll", "tab-1", "down"]).unwrap();
+        assert!(matches!(
+            scroll.command,
+            Command::Page {
+                command: PageCommand::Scroll { ref tab_id, ref target }
+            } if tab_id == "tab-1" && target == "down"
+        ));
+
+        let press = Cli::try_parse_from(["zenctl", "page", "press", "tab-1", "Escape"]).unwrap();
+        assert!(matches!(
+            press.command,
+            Command::Page {
+                command: PageCommand::Press { ref tab_id, ref key }
+            } if tab_id == "tab-1" && key == "Escape"
+        ));
     }
 }

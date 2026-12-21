@@ -235,6 +235,15 @@ If a name/substring matches multiple workspaces or folders, `zenctl` returns an 
 - `zenctl compact [on|off|toggle]` — query or toggle Zen Compact Mode.
 - `zenctl export-md [--ws <WS>] [--folder <FOLDER>] [--out <PATH>]` — export tabs grouped by workspace/folder as Markdown.
 
+### Page DOM Interaction (`zenctl page`)
+Works on loaded `http://` and `https://` tabs (privileged schemes like `about:`, `chrome:`, `moz-extension:`, `file:` are rejected). Traverses open Shadow DOM (`ytd-*`, etc.) and accessible same-origin iframes:
+- `zenctl page inspect <TAB_ID> [--filter <TEXT>] [--limit 80]` — list visible interactive elements with numeric refs `[1]`, `[2]`, … (wrapped in `<untrusted_browser_data>`).
+- `zenctl page click <TAB_ID> <REF_OR_SELECTOR>` — scroll into view and click an element (`1`, `[1]`, `@1`, or CSS selector).
+- `zenctl page type <TAB_ID> <REF_OR_SELECTOR> <TEXT> [--clear] [--enter]` — type into `input`, `textarea`, or `contenteditable` (triggers `input`/`change` events for React/Polymer).
+- `zenctl page wait <TAB_ID> [--text <TEXT>] [--selector <SEL>] [--timeout 10]` — wait for dynamic text or selector to appear.
+- `zenctl page scroll <TAB_ID> <up|down|top|bottom|REF_OR_SELECTOR>` — scroll viewport or element into view.
+- `zenctl page press <TAB_ID> <KEY>` — dispatch key events (`Enter`, `Escape`, `Space`, `Tab`, `ArrowDown`, etc.) to the active element.
+
 ### Privileged JavaScript Escape Hatch
 - `zenctl eval '<JS body>' [--arg <JSON>...]`
   - Runs an async-capable JavaScript function body in Zen's privileged `chrome` context and prints the returned JSON value.
