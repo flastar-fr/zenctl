@@ -1,0 +1,214 @@
+name: sync-extension
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Extension version to sync from AMO (e.g. 0.1.9). Defaults to latest GitHub release."
+        type: string
+        required: false
+        default: ""
+  schedule:
+    - cron: "15 * * * *"
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Sync signed extension from AMO
+        shell: bash
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          ADDON_GUID: "zenctl@flastar.dev"
+        run: |
+          set -euo pipefail
+
+          if [ -z "$AMO_JWT_ISSUER" ] || [ -z "$AMO_JWT_SECRET" ]; then
+            echo "AMO_JWT_ISSUER or AMO_JWT_SECRET is not configured; nothing to sync."
+            exit 0
+          fi
+
+          if [ -n "${INPUT_VERSION:-}" ]; then
+            VER="${INPUT_VERSION#v}"
+            TAG="v$VER"
+          else
+            TAG=$(gh release view --repo "$REPO" --json tagName -q .tagName)
+            VER="${TAG#v}"
+          fi
+
+          echo "Checking GitHub release $TAG (version $VER) for signed extension..."
+          ASSETS_JSON=$(gh release view "$TAG" --repo "$REPO" --json assets)
+          export VER TAG ASSETS_JSON
+
+          mkdir -p staging
+          HAS_XPI=$(python3 -c '
+          import json, os
+          assets = json.loads(os.environ["ASSETS_JSON"]).get("assets", [])
+          print("true" if any(a.get("name") == "zenctl-extension.xpi" for a in assets) else "false")
+          ')
+          HAS_SUMS=$(python3 -c '
+          import json, os
+          assets = json.loads(os.environ["ASSETS_JSON"]).get("assets", [])
+          print("true" if any(a.get("name") == "SHA256SUMS" for a in assets) else "false")
+          ')
+
+          if [ "$HAS_XPI" = "true" ]; then
+            if gh release download "$TAG" --repo "$REPO" --pattern updates.json --dir staging 2>/dev/null; then
+              UPDATES_MATCH=$(python3 -c '
+          import json, os, pathlib
+          p = pathlib.Path("staging/updates.json")
+          if not p.exists():
+              print("false")
+          else:
+              data = json.loads(p.read_text(encoding="utf-8"))
+              updates = data.get("addons", {}).get(os.environ["ADDON_GUID"], {}).get("updates", [])
+              print("true" if any(u.get("version") == os.environ["VER"] for u in updates) else "false")
+          ')
+              if [ "$UPDATES_MATCH" = "true" ]; then
+                echo "Release $TAG already has signed zenctl-extension.xpi and up-to-date updates.json."
+                exit 0
+              fi
+            fi
+          fi
+
+          AMO_RES=$(python3 -c '
+          import base64, hashlib, hmac, json, os, secrets, time, urllib.error, urllib.parse, urllib.request
+
+          def b64u(data: bytes) -> str:
+              return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+          def make_jwt(issuer: str, secret: str) -> str:
+              now = int(time.time())
+              header = b64u(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+              payload = b64u(json.dumps({
+                  "iss": issuer,
+                  "jti": secrets.token_hex(16),
+                  "iat": now,
+                  "exp": now + 300,
+              }, separators=(",", ":")).encode())
+              signing_input = f"{header}.{payload}".encode("ascii")
+              sig = b64u(hmac.new(secret.encode("utf-8"), signing_input, hashlib.sha256).digest())
+              return f"{header}.{payload}.{sig}"
+
+          issuer = os.environ["AMO_JWT_ISSUER"]
+          secret = os.environ["AMO_JWT_SECRET"]
+          ver = os.environ["VER"]
+          guid = urllib.parse.quote(os.environ["ADDON_GUID"], safe="")
+          api_url = f"https://addons.mozilla.org/api/v5/addons/addon/{guid}/versions/?filter=all_with_unlisted"
+
+          req = urllib.request.Request(
+              api_url,
+              headers={
+                  "Authorization": f"JWT {make_jwt(issuer, secret)}",
+                  "Accept": "application/json",
+                  "User-Agent": "zenctl-ci/1.0",
+              },
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  data = json.loads(resp.read().decode("utf-8"))
+          except urllib.error.HTTPError as e:
+              body = e.read().decode("utf-8", errors="replace")
+              raise SystemExit(f"AMO API error {e.code}: {body}")
+
+          match = next((v for v in data.get("results", []) if v.get("version") == ver), None)
+          if not match:
+              print(json.dumps({"action": "skip", "reason": f"Version {ver} not found on AMO (extension likely unchanged in release)."}))
+              raise SystemExit(0)
+
+          file_obj = match.get("file") or (match.get("files") or [None])[0]
+          if not file_obj:
+              print(json.dumps({"action": "skip", "reason": f"Version {ver} on AMO has no file entry yet."}))
+              raise SystemExit(0)
+
+          status = file_obj.get("status")
+          url = file_obj.get("url")
+          if status != "public" or not url:
+              print(json.dumps({"action": "skip", "reason": f"Version {ver} is on AMO with status '\''{status}'\'' (not approved yet)."}))
+              raise SystemExit(0)
+
+          print(json.dumps({
+              "action": "download",
+              "url": url,
+              "jwt": make_jwt(issuer, secret),
+          }))
+          ')
+
+          ACTION=$(printf '%s' "$AMO_RES" | python3 -c 'import json,sys; print(json.load(sys.stdin)["action"])')
+          if [ "$ACTION" != "download" ]; then
+            printf '%s' "$AMO_RES" | python3 -c 'import json,sys; print(json.load(sys.stdin)["reason"])'
+            exit 0
+          fi
+
+          XPI_URL=$(printf '%s' "$AMO_RES" | python3 -c 'import json,sys; print(json.load(sys.stdin)["url"])')
+          AMO_JWT=$(printf '%s' "$AMO_RES" | python3 -c 'import json,sys; print(json.load(sys.stdin)["jwt"])')
+
+          echo "Downloading approved XPI for $VER from AMO..."
+          curl -fsSL -H "Authorization: JWT $AMO_JWT" -o staging/zenctl-extension.xpi "$XPI_URL"
+
+          python3 -c '
+          import pathlib
+          data = pathlib.Path("staging/zenctl-extension.xpi").read_bytes()
+          if len(data) < 4 or data[:4] != b"PK\x03\x04":
+              raise SystemExit("Downloaded file is not a valid XPI/ZIP archive")
+          '
+
+          SHA256=$(sha256sum staging/zenctl-extension.xpi | awk '{print $1}')
+          export SHA256
+          python3 -c '
+          import json, os, pathlib
+          ver = os.environ["VER"]
+          repo = os.environ["REPO"]
+          sha = os.environ["SHA256"]
+          guid = os.environ["ADDON_GUID"]
+          updates = {
+              "addons": {
+                  guid: {
+                      "updates": [
+                          {
+                              "version": ver,
+                              "update_link": f"https://github.com/{repo}/releases/download/v{ver}/zenctl-extension.xpi",
+                              "update_hash": f"sha256:{sha}",
+                              "applications": {
+                                  "gecko": {
+                                      "strict_min_version": "142.0"
+                                  }
+                              }
+                          }
+                      ]
+                  }
+              }
+          }
+          pathlib.Path("staging/updates.json").write_text(
+              json.dumps(updates, indent=2) + "\n", encoding="utf-8"
+          )
+          '
+
+          echo "Uploading zenctl-extension.xpi and updates.json to release $TAG..."
+          gh release upload "$TAG" staging/zenctl-extension.xpi staging/updates.json --clobber --repo "$REPO"
+
+          if [ "$HAS_SUMS" = "true" ]; then
+            gh release download "$TAG" --repo "$REPO" --pattern SHA256SUMS --dir staging
+            UPDATES_SHA=$(sha256sum staging/updates.json | awk '{print $1}')
+            export UPDATES_SHA
+            python3 -c '
+          import os, pathlib
+          p = pathlib.Path("staging/SHA256SUMS")
+          lines = [
+              ln for ln in p.read_text(encoding="utf-8").splitlines()
+              if ln.strip() and not ln.strip().endswith((" zenctl-extension.xpi", " updates.json", "*zenctl-extension.xpi", "*updates.json"))
+          ]
+          lines.append(f"{os.environ[\"SHA256\"]}  zenctl-extension.xpi")
+          lines.append(f"{os.environ[\"UPDATES_SHA\"]}  updates.json")
+          p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          '
+            gh release upload "$TAG" staging/SHA256SUMS --clobber --repo "$REPO"
+          fi
+
+          echo "Synced signed zenctl-extension.xpi (v$VER) to release $TAG."
