@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 mod cli;
 mod commands;
 mod js;
@@ -7,7 +9,7 @@ mod native_host;
 mod setup;
 
 use clap::Parser;
-use cli::{BookmarkCommand, Cli, Command, FolderCommand, PageCommand, SnapshotCommand};
+use cli::{BookmarkCommand, Cli, Command, FolderCommand, PageCommand, SessionCommand, SnapshotCommand};
 use commands::{
     bookmarks, eval, extras, folders, media_history, page, self_update, snapshots, status, tabs,
     workspaces, ConnConfig,
@@ -66,6 +68,10 @@ Page interaction (HTTP/HTTPS tabs, traverses Shadow DOM):
   zenctl page upload <TAB_ID> <REF|SELECTOR> <FILE...>
   zenctl page navigate <TAB_ID> <URL> | back <TAB_ID> | forward <TAB_ID>
   zenctl page select <TAB_ID> <REF|SELECTOR> <OPTION> | extract <TAB_ID> [--links] [--tables] [--selector SEL]
+  zenctl page screenshot <TAB_ID> [--selector SEL] --out <PATH> [--scale 1.0]
+
+Sessions:
+  zenctl session save <NAME> | list | show <NAME> | switch <NAME> [--keep-current] | delete <NAME>
 
 Escape hatch (privileged chrome JS):
   zenctl eval '<JS body returning JSON>' [--arg <JSON>...]
@@ -340,6 +346,15 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
             SnapshotCommand::Restore { name, ws } => snapshots::restore(cfg, &name, ws.as_deref()),
             SnapshotCommand::Delete { name } => snapshots::delete(cfg, &name),
         },
+        Command::Session { command } => match command {
+            SessionCommand::Save { name } => snapshots::session_save(cfg, &name),
+            SessionCommand::List => snapshots::session_list(cfg),
+            SessionCommand::Show { name } => snapshots::session_show(cfg, &name),
+            SessionCommand::Switch { name, keep_current } => {
+                snapshots::session_switch(cfg, &name, keep_current)
+            }
+            SessionCommand::Delete { name } => snapshots::session_delete(cfg, &name),
+        },
         Command::Page { command } => match command {
             PageCommand::Inspect {
                 tab_id,
@@ -382,6 +397,12 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
                 tables,
                 limit,
             } => page::extract(cfg, &tab_id, selector.as_deref(), links, tables, limit),
+            PageCommand::Screenshot {
+                tab_id,
+                selector,
+                out,
+                scale,
+            } => page::screenshot(cfg, &tab_id, selector.as_deref(), &out, scale),
         },
         Command::Eval { js, args } => eval::eval(cfg, &js, &args),
         Command::NativeHost => native_host::run_native_host(cfg.host.clone(), cfg.port, cfg.timeout),

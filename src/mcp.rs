@@ -2,7 +2,10 @@ use crate::commands::bookmarks::{add_json as bm_add_json, search_json as bm_sear
 use crate::commands::extras::decode_base64;
 use crate::commands::media_history::downloads_json;
 use crate::commands::page;
-use crate::commands::snapshots::{restore_snapshot_internal, save_snapshot_internal};
+use crate::commands::snapshots::{
+    restore_snapshot_internal, save_snapshot_internal, session_delete_json, session_list_json,
+    session_save_json, session_show_json, session_switch_json,
+};
 use crate::commands::ConnConfig;
 use crate::js::{icon_to_href, validate_open_url};
 use anyhow::{bail, Result};
@@ -463,6 +466,33 @@ fn mcp_tools(allow_eval: bool) -> Value {
                     "folder": { "type": "string" }
                 },
                 "required": ["url"]
+            }
+        },
+        {
+            "name": "zen_page_screenshot",
+            "description": "Capture a PNG screenshot of a loaded HTTP(S) tab (or a specific CSS/ref element) into a safe temp or zenctl screenshots path.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tabId": { "type": "string" },
+                    "selector": { "type": "string" },
+                    "outPath": { "type": "string" },
+                    "scale": { "type": "number", "default": 1.0 }
+                },
+                "required": ["tabId", "outPath"]
+            }
+        },
+        {
+            "name": "zen_session",
+            "description": "Save, list, show, switch, or delete named project sessions.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["save", "list", "show", "switch", "delete"] },
+                    "name": { "type": "string" },
+                    "keepCurrent": { "type": "boolean", "default": false }
+                },
+                "required": ["action"]
             }
         }
     ]);
@@ -1272,6 +1302,27 @@ fn call_tool(cfg: &ConnConfig, name: &str, args: &Value, allow_eval: bool) -> an
             let folder = args.get("folder").and_then(Value::as_str);
             bm_add_json(cfg, url, title, folder)
         }
+        "zen_page_screenshot" => {
+            let tab_id = args.get("tabId").and_then(Value::as_str).unwrap_or("");
+            let selector = args.get("selector").and_then(Value::as_str);
+            let raw_out = args.get("outPath").and_then(Value::as_str).unwrap_or("");
+            let safe_out = resolve_safe_screenshot_path(raw_out)?;
+            let scale = args.get("scale").and_then(Value::as_f64).unwrap_or(1.0);
+            page::screenshot_json(cfg, tab_id, selector, &safe_out.display().to_string(), scale)
+        }
+        "zen_session" => {
+            let action = args.get("action").and_then(Value::as_str).unwrap_or("");
+            let name = args.get("name").and_then(Value::as_str).unwrap_or("");
+            let keep_current = args.get("keepCurrent").and_then(Value::as_bool).unwrap_or(false);
+            match action {
+                "save" => session_save_json(cfg, name),
+                "list" => session_list_json(),
+                "show" => session_show_json(name),
+                "switch" => session_switch_json(cfg, name, keep_current),
+                "delete" => session_delete_json(name),
+                other => bail!("Unknown zen_session action: {other}"),
+            }
+        }
         "zen_eval" => {
             if !allow_eval {
                 bail!("zen_eval is disabled by default; start `zenctl mcp --allow-eval` to enable it");
@@ -1417,10 +1468,12 @@ mod tests {
         )
         .unwrap();
         let tools = list_resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 38);
+        assert_eq!(tools.len(), 40);
         assert!(tools.iter().any(|t| t["name"] == "zen_read_tab"));
         assert!(tools.iter().any(|t| t["name"] == "zen_snapshot"));
         assert!(tools.iter().any(|t| t["name"] == "zen_page_inspect"));
+        assert!(tools.iter().any(|t| t["name"] == "zen_page_screenshot"));
+        assert!(tools.iter().any(|t| t["name"] == "zen_session"));
         assert!(tools.iter().any(|t| t["name"] == "zen_downloads"));
         assert!(tools.iter().any(|t| t["name"] == "zen_bookmarks_search"));
         assert!(!tools.iter().any(|t| t["name"] == "zen_eval"));
@@ -1449,7 +1502,7 @@ mod tests {
         )
         .unwrap();
         let tools = list_enabled["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 39);
+        assert_eq!(tools.len(), 41);
         assert!(tools.iter().any(|t| t["name"] == "zen_eval"));
     }
 

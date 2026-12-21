@@ -1571,6 +1571,162 @@ pub(crate) fn extract_json(
     run_page_frame_script(cfg, tab_id, &frame_body, 10_000)
 }
 
+pub fn screenshot(
+    cfg: &ConnConfig,
+    tab_id: &str,
+    selector: Option<&str>,
+    out_path: &str,
+    scale: f64,
+) -> Result<()> {
+    let summary = screenshot_json(cfg, tab_id, selector, out_path, scale)?;
+    if cfg.json {
+        return print_json(&summary);
+    }
+    println!(
+        "Saved page screenshot ({}x{}, {} bytes) -> {}",
+        summary["width"].as_u64().unwrap_or(0),
+        summary["height"].as_u64().unwrap_or(0),
+        summary["bytes"].as_u64().unwrap_or(0),
+        summary["path"].as_str().unwrap_or(out_path)
+    );
+    Ok(())
+}
+
+pub(crate) fn screenshot_json(
+    cfg: &ConnConfig,
+    tab_id: &str,
+    selector: Option<&str>,
+    out_path: &str,
+    scale: f64,
+) -> Result<Value> {
+    let rect_json = if let Some(sel) = selector.map(str::trim).filter(|s| !s.is_empty()) {
+        let parsed = parse_target(sel)?;
+        let spec_json = serde_json::to_string(&parsed.to_json())?;
+        let frame_body = format!(
+            r#"
+            {FRAME_DOM_HELPERS}
+            const targetSpec = {spec_json};
+            const el = resolveTarget(targetSpec);
+            try {{
+              el.scrollIntoView({{ block: "center", inline: "center", behavior: "instant" }});
+            }} catch (_) {{}}
+            if (__isBackground) {{
+              await new Promise(r => content.setTimeout(r, 60));
+            }}
+            const rect = el.getBoundingClientRect();
+            if (!rect || rect.width <= 0 || rect.height <= 0) {{
+              throw new Error("Target element has zero width or height.");
+            }}
+            const elWin = el.ownerDocument?.defaultView || content;
+            sendAsyncMessage(__msgId, {{
+              url: content.location?.href || "",
+              rect: {{
+                left: Math.max(0, rect.left + (elWin.scrollX || 0)),
+                top: Math.max(0, rect.top + (elWin.scrollY || 0)),
+                width: Math.ceil(rect.width),
+                height: Math.ceil(rect.height),
+              }},
+            }});
+            "#
+        );
+        let res = run_page_frame_script(cfg, tab_id, &frame_body, 8_000)?;
+        res.get("rect").cloned().unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+
+    let data = cfg.run_js(
+        r#"
+        const [tabId, scale, rectObj] = arguments;
+        const found = findTabById(tabId);
+        if (!found) throw new Error(`Tab not found: ${tabId}`);
+        const { win, tab } = found;
+        if (tab.hasAttribute("pending")) {
+          throw new Error(`Tab ${tabId} is unloaded (pending). Run \`zenctl reload ${tabId}\` first.`);
+        }
+        const browser = tab.linkedBrowser;
+        const url = browser?.currentURI?.spec || "";
+        if (!/^https?:\/\//i.test(url)) {
+          throw new Error(`Refusing to capture privileged or non-HTTP(S) page URL: ${url || "(empty)"}`);
+        }
+
+        const prevSelectedTab = win.gBrowser.selectedTab;
+        const isBackground = Boolean(prevSelectedTab && prevSelectedTab !== tab);
+        const prevDocShellActive = !!browser.docShellIsActive;
+        const prevRenderLayers = !!browser.renderLayers;
+        let activatedBg = false;
+        if (isBackground && !prevDocShellActive) {
+          try {
+            browser.renderLayers = true;
+            browser.docShellIsActive = true;
+            activatedBg = true;
+            await new Promise(r => win.setTimeout(r, 80));
+          } catch (_) {}
+        }
+
+        try {
+          const wg = browser?.browsingContext?.currentWindowGlobal;
+          if (!wg?.drawSnapshot) {
+            throw new Error("drawSnapshot is unavailable on this tab.");
+          }
+          const sc = Math.max(0.25, Math.min(2.0, Number(scale) || 1.0));
+          const snapRect = rectObj
+            ? new win.DOMRect(rectObj.left, rectObj.top, rectObj.width, rectObj.height)
+            : null;
+          const bitmap = await wg.drawSnapshot(snapRect, sc, "white");
+          const canvas = win.document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
+          canvas.width = bitmap.width;
+          canvas.height = bitmap.height;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(bitmap, 0, 0);
+          bitmap.close();
+          const dataUrl = canvas.toDataURL("image/png");
+          const base64 = dataUrl.split(",")[1] || "";
+          return {
+            id: tab.id || tab.linkedPanel || tabId,
+            title: tab.label || "",
+            url,
+            width: canvas.width,
+            height: canvas.height,
+            base64,
+          };
+        } finally {
+          if (activatedBg && win.gBrowser.selectedTab !== tab) {
+            try {
+              browser.docShellIsActive = prevDocShellActive;
+              browser.renderLayers = prevRenderLayers;
+            } catch (_) {}
+          }
+        }
+        "#,
+        &[json!(tab_id), json!(scale), rect_json],
+    )?;
+
+    let b64 = data
+        .get("base64")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("missing base64 PNG data"))?;
+    let bytes = crate::commands::extras::decode_base64(b64)?;
+    let path = std::path::Path::new(out_path);
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    std::fs::write(path, &bytes)?;
+
+    Ok(json!({
+        "id": data["id"],
+        "title": data["title"],
+        "url": data["url"],
+        "width": data["width"],
+        "height": data["height"],
+        "bytes": bytes.len(),
+        "path": path.display().to_string(),
+        "selector": selector,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

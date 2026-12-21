@@ -249,6 +249,8 @@ Works on loaded `http://` and `https://` tabs (privileged schemes like `about:`,
 - `zenctl page navigate <TAB_ID> <URL>` / `back <TAB_ID>` / `forward <TAB_ID>` — navigate an existing tab in the background.
 - `zenctl page select <TAB_ID> <REF_OR_SELECTOR> <OPTION>` — select an option in a `<select>` element by value, label, or unique substring.
 - `zenctl page extract <TAB_ID> [--links] [--tables] [--selector <SEL>] [--limit 50]` — extract links, tables, or selector text from the deep DOM.
+- `zenctl page screenshot <TAB_ID> [--selector <SEL>] --out <PATH> [--scale 1.0]` — capture a PNG screenshot of a loaded tab or specific element (works in background).
+- `zenctl session save <NAME>` / `list` / `show <NAME>` / `switch <NAME> [--keep-current]` / `delete <NAME>` — manage named project sessions.
 
 ### Privileged JavaScript Escape Hatch
 - `zenctl eval '<JS body>' [--arg <JSON>...]`

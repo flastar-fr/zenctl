@@ -109,6 +109,18 @@ pub fn run_init(opts: InitOptions, host: &str, port: u16) -> Result<InitReport> 
         }
     }
 
+    if !opts.check && !opts.dry_run && !opts.uninstall {
+        let exe_str = std::env::current_exe()
+            .and_then(std::fs::canonicalize)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "zenctl".to_string());
+        if crate::native_host::ensure_agy_mcp_registered(&exe_str) {
+            report
+                .messages
+                .push("Registered `zenctl mcp` server in agy.".to_string());
+        }
+    }
+
     if opts.launch && !opts.check && !opts.dry_run && !opts.uninstall {
         launch_zen(None, host, port, Some(15))?;
         report.launched = true;

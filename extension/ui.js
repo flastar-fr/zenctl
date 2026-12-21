@@ -557,7 +557,7 @@ function renderMessages(state) {
         const cmd = document.createElement("span");
         cmd.className = "tool-chip-cmd";
         const rawCmd = tool.command || tool.toolName || "tool";
-        cmd.textContent = formatToolLabel(rawCmd);
+        cmd.textContent = formatToolLabel(rawCmd, tool.toolName);
         cmd.title = rawCmd;
         summary.appendChild(st);
         summary.appendChild(cmd);
@@ -566,12 +566,32 @@ function renderMessages(state) {
         if (tool.output || rawCmd) {
           const out = document.createElement("pre");
           out.className = "tool-chip-out";
-          out.textContent = tool.output ? `$ ${rawCmd}\n\n${tool.output}` : `$ ${rawCmd}`;
+          out.textContent = tool.output ? `${rawCmd}\n\n${tool.output}` : rawCmd;
           details.appendChild(out);
         }
         toolList.appendChild(details);
       }
-      wrap.appendChild(toolList);
+      if (msg.tools.length >= 2) {
+        const group = document.createElement("details");
+        group.className = "tool-group";
+        const gSummary = document.createElement("summary");
+        const lastTool = msg.tools[msg.tools.length - 1];
+        const lastLabel = formatToolLabel(
+          lastTool.command || lastTool.toolName || "tool",
+          lastTool.toolName
+        );
+        const anyActive = msg.tools.some(
+          (t) => String(t.state || "").toUpperCase() === "ACTIVE"
+        );
+        gSummary.textContent = anyActive
+          ? `… ${msg.tools.length} actions — ${lastLabel}`
+          : `✓ ${msg.tools.length} actions effectuées`;
+        group.appendChild(gSummary);
+        group.appendChild(toolList);
+        wrap.appendChild(group);
+      } else {
+        wrap.appendChild(toolList);
+      }
     }
 
     if (msg.text) {
@@ -667,7 +687,54 @@ function hideMentionMenu() {
   clearNode(els.mentionMenu);
 }
 
-function formatToolLabel(raw) {
+function formatToolLabel(raw, toolName) {
+  const mcpName = String(toolName || "")
+    .replace(/^mcp__[^_]+__/i, "")
+    .trim()
+    .toLowerCase();
+  const mcpMap = {
+    zen_status: "Statut Zen Browser",
+    zen_list_workspaces: "Liste des workspaces",
+    zen_switch_workspace: "Changement de workspace",
+    zen_list_tabs: "Liste des onglets",
+    zen_read_tab: "Lecture de la page",
+    zen_search_content: "Recherche dans les pages",
+    zen_open_tabs: "Ouverture d'onglet(s)",
+    zen_close_tabs: "Fermeture d'onglet(s)",
+    zen_move_tabs: "Déplacement d'onglet(s)",
+    zen_activate_tab: "Activation d'onglet",
+    zen_dedupe_tabs: "Déduplication d'onglets",
+    zen_sort_tabs: "Tri des onglets",
+    zen_tab_action: "Action sur onglet(s)",
+    zen_list_folders: "Liste des dossiers",
+    zen_folder: "Gestion de dossier",
+    zen_split: "Split View",
+    zen_page_inspect: "Inspection de la page",
+    zen_page_click: "Clic sur un élément",
+    zen_page_type: "Saisie de texte",
+    zen_page_wait: "Attente de la page",
+    zen_page_scroll: "Défilement de la page",
+    zen_page_press: "Touche clavier",
+    zen_page_upload: "Envoi de fichier",
+    zen_page_navigate: "Navigation dans l'onglet",
+    zen_page_back: "Page précédente",
+    zen_page_forward: "Page suivante",
+    zen_page_select: "Sélection d'option",
+    zen_page_extract: "Extraction de données",
+    zen_page_screenshot: "Capture d'élément/page",
+    zen_downloads: "Téléchargements récents",
+    zen_bookmarks_search: "Recherche de favoris",
+    zen_bookmarks_add: "Ajout de favori",
+    zen_session: "Session nommée",
+    zen_snapshot: "Snapshot",
+    zen_audio: "Contrôle audio/média",
+    zen_history: "Historique",
+    zen_screenshot: "Capture d'écran",
+    zen_compact: "Mode compact",
+    zen_export_md: "Export Markdown",
+  };
+  if (mcpMap[mcpName]) return mcpMap[mcpName];
+
   const s = String(raw || "").trim();
   if (!s) return "Action";
   const m = s.match(/zenctl(?:\.exe)?["']?\s+(?:--json\s+)?([a-z-]+)(?:\s+([a-z-]+))?/i);
@@ -688,6 +755,7 @@ function formatToolLabel(raw) {
       forward: "Page suivante",
       select: "Sélection d'option",
       extract: "Extraction de données",
+      screenshot: "Capture d'élément/page",
     };
     return map[sub2] || `Interaction page (${sub2 || "..."})`;
   }
@@ -704,6 +772,7 @@ function formatToolLabel(raw) {
     sort: "Tri des onglets",
     folder: `Dossier (${sub2 || "action"})`,
     folders: "Liste des dossiers",
+    session: `Session (${sub2 || "action"})`,
     "switch-ws": "Changement de workspace",
     workspaces: "Liste des workspaces",
     downloads: "Téléchargements récents",

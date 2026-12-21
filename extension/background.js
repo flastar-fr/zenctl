@@ -22,7 +22,12 @@ const DEFAULT_MACROS = [
   {
     id: "macro-read",
     label: "Résumer onglet actif",
-    prompt: "Lis le contenu de l'onglet actif avec zenctl read et résume-le en 5 points",
+    prompt: "Lis le contenu de l'onglet actif avec zenctl et résume-le en 5 points",
+  },
+  {
+    id: "macro-compare",
+    label: "Comparer onglets",
+    prompt: "Lis et compare les onglets ouverts du workspace/dossier actif (points communs, différences, recommandation) en tableau synthétique",
   },
 ];
 

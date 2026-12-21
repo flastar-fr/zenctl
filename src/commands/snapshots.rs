@@ -5,13 +5,13 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub fn snapshots_dir() -> Result<PathBuf> {
+fn data_subdir(subdir: &str) -> Result<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         let base = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .ok_or_else(|| anyhow!("LOCALAPPDATA environment variable is not set"))?;
-        return Ok(base.join("zenctl").join("snapshots"));
+        return Ok(base.join("zenctl").join(subdir));
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -20,8 +20,16 @@ pub fn snapshots_dir() -> Result<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
             .ok_or_else(|| anyhow!("HOME environment variable is not set"))?;
-        Ok(base.join("zenctl").join("snapshots"))
+        Ok(base.join("zenctl").join(subdir))
     }
+}
+
+pub fn snapshots_dir() -> Result<PathBuf> {
+    data_subdir("snapshots")
+}
+
+pub fn sessions_dir() -> Result<PathBuf> {
+    data_subdir("sessions")
 }
 
 pub fn sanitize_snapshot_name(raw: &str) -> Result<String> {
@@ -43,10 +51,13 @@ pub fn sanitize_snapshot_name(raw: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
-fn snapshot_path(name: &str) -> Result<(String, PathBuf)> {
+fn item_path_in(dir: PathBuf, name: &str) -> Result<(String, PathBuf)> {
     let clean = sanitize_snapshot_name(name)?;
-    let dir = snapshots_dir()?;
     Ok((clean.clone(), dir.join(format!("{clean}.json"))))
+}
+
+fn snapshot_path(name: &str) -> Result<(String, PathBuf)> {
+    item_path_in(snapshots_dir()?, name)
 }
 
 fn unix_timestamp() -> u64 {
@@ -57,8 +68,12 @@ fn unix_timestamp() -> u64 {
 }
 
 pub fn save_snapshot_internal(cfg: &ConnConfig, name: Option<&str>) -> Result<Value> {
+    save_in_dir(cfg, snapshots_dir()?, name)
+}
+
+fn save_in_dir(cfg: &ConnConfig, dir: PathBuf, name: Option<&str>) -> Result<Value> {
     let default_name = format!("snap-{}", unix_timestamp());
-    let (clean_name, path) = snapshot_path(name.unwrap_or(&default_name))?;
+    let (clean_name, path) = item_path_in(dir, name.unwrap_or(&default_name))?;
 
     let state = cfg.run_js(
         r#"
@@ -136,7 +151,27 @@ pub fn save(cfg: &ConnConfig, name: Option<&str>) -> Result<()> {
 }
 
 pub fn list(cfg: &ConnConfig) -> Result<()> {
-    let dir = snapshots_dir()?;
+    let items = list_in_dir(snapshots_dir()?)?;
+    if cfg.json {
+        return print_json(&json!(items));
+    }
+    if items.is_empty() {
+        println!("No snapshots saved.");
+        return Ok(());
+    }
+    for item in &items {
+        println!(
+            "{:<26}  tabs={:<3}  folders={:<2}  ts={}",
+            item["name"].as_str().unwrap_or(""),
+            item["tabCount"].as_u64().unwrap_or(0),
+            item["folderCount"].as_u64().unwrap_or(0),
+            item["createdAt"].as_u64().unwrap_or(0)
+        );
+    }
+    Ok(())
+}
+
+fn list_in_dir(dir: PathBuf) -> Result<Vec<Value>> {
     let mut items: Vec<Value> = Vec::new();
     if dir.exists() {
         for entry in std::fs::read_dir(&dir)? {
@@ -166,24 +201,7 @@ pub fn list(cfg: &ConnConfig) -> Result<()> {
             .unwrap_or(0)
             .cmp(&a["createdAt"].as_u64().unwrap_or(0))
     });
-
-    if cfg.json {
-        return print_json(&json!(items));
-    }
-    if items.is_empty() {
-        println!("No snapshots saved.");
-        return Ok(());
-    }
-    for item in &items {
-        println!(
-            "{:<26}  tabs={:<3}  folders={:<2}  ts={}",
-            item["name"].as_str().unwrap_or(""),
-            item["tabCount"].as_u64().unwrap_or(0),
-            item["folderCount"].as_u64().unwrap_or(0),
-            item["createdAt"].as_u64().unwrap_or(0)
-        );
-    }
-    Ok(())
+    Ok(items)
 }
 
 pub fn show(cfg: &ConnConfig, name: &str) -> Result<()> {
@@ -252,9 +270,19 @@ pub fn restore_snapshot_internal(
     name: &str,
     ws_filter: Option<&str>,
 ) -> Result<Value> {
-    let (clean_name, path) = snapshot_path(name)?;
+    restore_in_dir(cfg, snapshots_dir()?, name, ws_filter, "Snapshot")
+}
+
+fn restore_in_dir(
+    cfg: &ConnConfig,
+    dir: PathBuf,
+    name: &str,
+    ws_filter: Option<&str>,
+    kind: &str,
+) -> Result<Value> {
+    let (clean_name, path) = item_path_in(dir, name)?;
     if !path.exists() {
-        bail!("Snapshot not found: {clean_name}");
+        bail!("{kind} not found: {clean_name}");
     }
     let doc: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
     let snap_tabs = doc
@@ -362,6 +390,153 @@ pub fn delete(cfg: &ConnConfig, name: &str) -> Result<()> {
         return print_json(&json!({ "deleted": clean }));
     }
     println!("Deleted snapshot '{clean}'.");
+    Ok(())
+}
+
+pub(crate) fn session_save_json(cfg: &ConnConfig, name: &str) -> Result<Value> {
+    save_in_dir(cfg, sessions_dir()?, Some(name))
+}
+
+pub(crate) fn session_list_json() -> Result<Value> {
+    Ok(json!(list_in_dir(sessions_dir()?)?))
+}
+
+pub(crate) fn session_show_json(name: &str) -> Result<Value> {
+    let (clean_name, path) = item_path_in(sessions_dir()?, name)?;
+    if !path.exists() {
+        bail!("Session not found: {clean_name}");
+    }
+    Ok(serde_json::from_str(&std::fs::read_to_string(&path)?)?)
+}
+
+pub(crate) fn session_switch_json(
+    cfg: &ConnConfig,
+    name: &str,
+    keep_current: bool,
+) -> Result<Value> {
+    let (clean_name, path) = item_path_in(sessions_dir()?, name)?;
+    if !path.exists() {
+        bail!("Session not found: {clean_name}");
+    }
+    let _ = save_snapshot_internal(cfg, Some("auto-before-session-switch"));
+
+    let mut closed_count = 0u64;
+    if !keep_current {
+        let close_res = cfg.run_js(
+            r#"
+            const win = getMainWindow();
+            const activeWsId = win.gZenWorkspaces?.activeWorkspace || null;
+            const toClose = [...win.gBrowser.tabs].filter(t =>
+              !t.hasAttribute("zen-empty-tab") &&
+              !t.closing &&
+              !t.pinned &&
+              !t.hasAttribute("zen-essential") &&
+              (!activeWsId || (t.getAttribute("zen-workspace-id") || null) === activeWsId)
+            );
+            for (const t of toClose) {
+              if (!t.closing) win.gBrowser.removeTab(t, { skipPermitUnload: true });
+            }
+            return { closedCount: toClose.length };
+            "#,
+            &[],
+        )?;
+        closed_count = close_res["closedCount"].as_u64().unwrap_or(0);
+    }
+
+    let restored = restore_in_dir(cfg, sessions_dir()?, &clean_name, None, "Session")?;
+    Ok(json!({
+        "session": clean_name,
+        "keepCurrent": keep_current,
+        "closedCount": closed_count,
+        "restoredCount": restored["restoredCount"],
+        "restored": restored["restored"],
+    }))
+}
+
+pub(crate) fn session_delete_json(name: &str) -> Result<Value> {
+    let (clean_name, path) = item_path_in(sessions_dir()?, name)?;
+    if !path.exists() {
+        bail!("Session not found: {clean_name}");
+    }
+    std::fs::remove_file(&path)?;
+    Ok(json!({ "deleted": clean_name }))
+}
+
+pub fn session_save(cfg: &ConnConfig, name: &str) -> Result<()> {
+    let summary = session_save_json(cfg, name)?;
+    if cfg.json {
+        return print_json(&summary);
+    }
+    println!(
+        "Saved session '{}' ({} tabs, {} folders) -> {}",
+        summary["name"].as_str().unwrap_or(""),
+        summary["tabCount"].as_u64().unwrap_or(0),
+        summary["folderCount"].as_u64().unwrap_or(0),
+        summary["path"].as_str().unwrap_or("")
+    );
+    Ok(())
+}
+
+pub fn session_list(cfg: &ConnConfig) -> Result<()> {
+    let items_val = session_list_json()?;
+    if cfg.json {
+        return print_json(&items_val);
+    }
+    let items = items_val.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if items.is_empty() {
+        println!("No named sessions saved.");
+        return Ok(());
+    }
+    for item in items {
+        println!(
+            "{:<26}  tabs={:<3}  folders={:<2}  ts={}",
+            item["name"].as_str().unwrap_or(""),
+            item["tabCount"].as_u64().unwrap_or(0),
+            item["folderCount"].as_u64().unwrap_or(0),
+            item["createdAt"].as_u64().unwrap_or(0)
+        );
+    }
+    Ok(())
+}
+
+pub fn session_show(cfg: &ConnConfig, name: &str) -> Result<()> {
+    let doc = session_show_json(name)?;
+    if cfg.json {
+        return print_json(&doc);
+    }
+    println!(
+        "Session '{}' (createdAt={}): {} tabs, {} folders",
+        doc["name"].as_str().unwrap_or(name),
+        doc["createdAt"].as_u64().unwrap_or(0),
+        doc["tabs"].as_array().map(Vec::len).unwrap_or(0),
+        doc["folders"].as_array().map(Vec::len).unwrap_or(0)
+    );
+    Ok(())
+}
+
+pub fn session_switch(cfg: &ConnConfig, name: &str, keep_current: bool) -> Result<()> {
+    let res = session_switch_json(cfg, name, keep_current)?;
+    if cfg.json {
+        return print_json(&res);
+    }
+    println!(
+        "Switched to session '{}' (closed {} unpinned tab(s), restored {} tab(s)).",
+        res["session"].as_str().unwrap_or(name),
+        res["closedCount"].as_u64().unwrap_or(0),
+        res["restoredCount"].as_u64().unwrap_or(0)
+    );
+    Ok(())
+}
+
+pub fn session_delete(cfg: &ConnConfig, name: &str) -> Result<()> {
+    let res = session_delete_json(name)?;
+    if cfg.json {
+        return print_json(&res);
+    }
+    println!(
+        "Deleted session '{}'.",
+        res["deleted"].as_str().unwrap_or(name)
+    );
     Ok(())
 }
 

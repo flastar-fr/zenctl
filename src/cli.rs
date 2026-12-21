@@ -446,6 +446,12 @@ pub enum Command {
         command: SnapshotCommand,
     },
 
+    /// Save, list, switch, or delete named project sessions
+    Session {
+        #[command(subcommand)]
+        command: SessionCommand,
+    },
+
     /// Interact with the DOM of a loaded HTTP(S) tab (inspect, click, type, wait, scroll, press)
     Page {
         #[command(subcommand)]
@@ -641,6 +647,35 @@ pub enum FolderCommand {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum SessionCommand {
+    /// Save current workspaces, folders, and tabs as a named session
+    Save {
+        /// Session name (e.g. "work", "music", "research")
+        name: String,
+    },
+    /// List saved named sessions
+    List,
+    /// Show details of a named session
+    Show {
+        /// Session name
+        name: String,
+    },
+    /// Switch to a named session (saves a safety snapshot, closes unpinned tabs in active workspace unless --keep-current, and restores session tabs)
+    Switch {
+        /// Session name
+        name: String,
+        /// Keep currently open tabs instead of closing unpinned tabs in the active workspace
+        #[arg(long)]
+        keep_current: bool,
+    },
+    /// Delete a saved named session
+    Delete {
+        /// Session name
+        name: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 pub enum SnapshotCommand {
     /// Save a snapshot of all workspaces, folders, and tabs
     Save {
@@ -795,6 +830,21 @@ pub enum PageCommand {
         /// Maximum number of items to return
         #[arg(long, default_value_t = 50)]
         limit: usize,
+    },
+
+    /// Capture a PNG screenshot of a loaded HTTP(S) tab or a specific CSS/ref element
+    Screenshot {
+        /// Tab ID (from `zenctl tabs`)
+        tab_id: String,
+        /// Optional element ref or CSS selector to crop the screenshot to
+        #[arg(long)]
+        selector: Option<String>,
+        /// Output PNG file path
+        #[arg(long)]
+        out: String,
+        /// Render scale (0.25 to 2.0)
+        #[arg(long, default_value_t = 1.0)]
+        scale: f64,
     },
 }
 
@@ -1042,6 +1092,25 @@ mod tests {
             Command::Bookmarks {
                 command: BookmarkCommand::Search { query: Some(ref q), limit: 10 }
             } if q == "rust"
+        ));
+
+        let shot = Cli::try_parse_from([
+            "zenctl", "page", "screenshot", "tab-1", "--selector", "#main", "--out", "/tmp/a.png", "--scale", "1.5",
+        ])
+        .unwrap();
+        assert!(matches!(
+            shot.command,
+            Command::Page {
+                command: PageCommand::Screenshot { ref tab_id, selector: Some(ref s), ref out, scale }
+            } if tab_id == "tab-1" && s == "#main" && out == "/tmp/a.png" && (scale - 1.5).abs() < 0.01
+        ));
+
+        let sess = Cli::try_parse_from(["zenctl", "session", "switch", "music", "--keep-current"]).unwrap();
+        assert!(matches!(
+            sess.command,
+            Command::Session {
+                command: SessionCommand::Switch { ref name, keep_current: true }
+            } if name == "music"
         ));
     }
 }
