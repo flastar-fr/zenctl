@@ -46,6 +46,7 @@ Quick reference:
 - `"{bin_path}" page inspect <TAB_ID> [--filter TEXT] [--limit 80]` (lists visible interactive elements `[1]`, `[2]`, ... including Shadow DOM)
 - `"{bin_path}" page click <TAB_ID> <REF|SELECTOR>` | `page type <TAB_ID> <REF|SELECTOR> <TEXT> [--clear] [--enter]`
 - `"{bin_path}" page wait <TAB_ID> [--text TEXT] [--selector SEL] [--timeout 10]` | `page scroll <TAB_ID> <up|down|top|bottom|REF|SEL>` | `page press <TAB_ID> <KEY>`
+- `"{bin_path}" page upload <TAB_ID> <REF|SELECTOR> <FILE_PATH...>` (upload local files to `<input type="file">` or dropzones)
 - `"{bin_path}" switch-ws <WS>` | `unload-ws <WS | --other>` | `ws-create/rename/reorder/delete`
 - `"{bin_path}" open <URL...> [--ws WS] [--folder FOLDER] [--bg] [--pin]`
 - `"{bin_path}" close [<TAB_ID...> | --match TEXT] [--ws WS] [--folder FOLDER] [--dry-run]`
@@ -565,6 +566,76 @@ fn compose_prompt(
     sections.join("\n\n")
 }
 
+pub fn sanitize_attachment_name(raw: &str) -> String {
+    let base = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('.');
+    if trimmed.is_empty() {
+        return "attachment.bin".to_string();
+    }
+    trimmed.chars().take(120).collect()
+}
+
+pub fn save_prompt_attachments(
+    run_id: &str,
+    attachments: Option<&Value>,
+) -> Result<Vec<(String, String, usize)>> {
+    let Some(arr) = attachments.and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    if arr.is_empty() {
+        return Ok(Vec::new());
+    }
+    if arr.len() > 10 {
+        anyhow::bail!("Too many attachments (max 10).");
+    }
+    const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+    let safe_run = sanitize_attachment_name(run_id);
+    let dir = std::env::temp_dir()
+        .join("zenctl-attachments")
+        .join(safe_run);
+    std::fs::create_dir_all(&dir)?;
+
+    let mut saved = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let raw_name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("attachment.bin");
+        let safe_name = sanitize_attachment_name(raw_name);
+        let b64 = item
+            .get("dataBase64")
+            .and_then(Value::as_str)
+            .context("Attachment missing dataBase64")?;
+        let bytes = crate::commands::extras::decode_base64(b64)?;
+        if bytes.len() > MAX_ATTACHMENT_BYTES {
+            anyhow::bail!("Attachment '{safe_name}' exceeds 10 MiB limit.");
+        }
+        let unique_name = if idx == 0 {
+            safe_name.clone()
+        } else {
+            format!("{idx}-{safe_name}")
+        };
+        let path = dir.join(&unique_name);
+        std::fs::write(&path, &bytes)?;
+        saved.push((safe_name, path.display().to_string(), bytes.len()));
+    }
+    Ok(saved)
+}
+
 fn run_quick_action(host: &str, port: u16, timeout: u64, msg: &Value) -> Result<Value> {
     let action = msg
         .get("action")
@@ -918,7 +989,21 @@ pub fn run_native_host(host: String, port: u16, timeout: u64) -> Result<()> {
                 }
                 let bin_path = zenctl_exe_path();
                 let live_snapshot = fetch_compact_prompt_snapshot(&host, port, timeout);
-                let composed = compose_prompt(
+                let saved_attachments = match save_prompt_attachments(&run_id, msg.get("attachments")) {
+                    Ok(list) => list,
+                    Err(err) => {
+                        send_msg(
+                            &stdout,
+                            json!({
+                                "type": "error",
+                                "id": run_id,
+                                "message": format!("Attachment error: {err:#}"),
+                            }),
+                        );
+                        continue;
+                    }
+                };
+                let mut composed = compose_prompt(
                     &prompt_text,
                     context.as_ref(),
                     &bin_path,
@@ -926,6 +1011,16 @@ pub fn run_native_host(host: String, port: u16, timeout: u64) -> Result<()> {
                     custom_instructions.as_deref(),
                     is_first_turn,
                 );
+                if !saved_attachments.is_empty() {
+                    let mut lines = vec![
+                        "Attached local files from user (saved on disk; you can read/inspect them or upload them to web pages via `zenctl page upload`):".to_string(),
+                    ];
+                    for (name, path, size) in &saved_attachments {
+                        lines.push(format!("- {name} ({size} bytes): {path}"));
+                    }
+                    composed.push_str("\n\n");
+                    composed.push_str(&lines.join("\n"));
+                }
 
                 let out_clone = Arc::clone(&stdout);
                 let active_clone = Arc::clone(&active_run);
@@ -1334,5 +1429,28 @@ mod tests {
             redact_url_for_llm("https://example.com/page?q=hello"),
             "https://example.com/page?q=hello"
         );
+    }
+
+    #[test]
+    fn sanitizes_and_saves_prompt_attachments() {
+        assert_eq!(sanitize_attachment_name("../../etc/passwd"), "passwd");
+        assert_eq!(sanitize_attachment_name("my photo (1).png"), "my_photo__1_.png");
+        assert_eq!(sanitize_attachment_name("..."), "attachment.bin");
+
+        let run_id = format!("test-run-{}", std::process::id());
+        let attachments = json!([
+            {
+                "name": "../notes.txt",
+                "mime": "text/plain",
+                "dataBase64": "aGVsbG8gd29ybGQ="
+            }
+        ]);
+        let saved = save_prompt_attachments(&run_id, Some(&attachments)).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].0, "notes.txt");
+        assert_eq!(saved[0].2, 11);
+        let content = std::fs::read_to_string(&saved[0].1).unwrap();
+        assert_eq!(content, "hello world");
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join("zenctl-attachments").join(&run_id));
     }
 }

@@ -7,7 +7,7 @@ CLI tool written in Rust to control **Zen Browser** (tabs, workspaces, tab folde
 - **Cross-platform `init` & `launch`**: configures Zen Browser to start with `--marionette` and `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1` on Linux (native & Flatpak `.desktop`), Windows (user env + `.lnk` shortcuts), and macOS (LaunchAgent + wrapper), registers the Native Messaging host, and installs idempotent `userChrome.css` / `user.js` tweaks (hides the Marionette robot indicator and makes the extension sidebar smoothly resizable).
 - **Full workspace visibility**: uses `gZenWorkspaces.allStoredTabs` and persistent tab IDs, so unloaded tabs in inactive workspaces are listed and controllable just like active tabs.
 - **Tab folders & bookmarks**: list, create (including subfolders and custom emoji/URL icons), add/remove tabs, rename, move across workspaces, collapse/expand, unload, delete (with `--keep-tabs`), and export/import with Firefox/Zen bookmarks.
-- **Content reading & page automation**: `read`, `search-content`, and `page` (`inspect`, `click`, `type`, `wait`, `scroll`, `press` with Shadow DOM support on HTTP/HTTPS tabs), plus `split`/`unsplit`, `essential-add`/`essential-remove`, `dedupe`, `sort`, `ws-create`/`ws-rename`/`ws-reorder`/`ws-delete`, and non-destructive `snapshot save/restore` (plus automatic pre-prompt undo in the extension).
+- **Content reading & page automation**: `read`, `search-content`, and `page` (`inspect`, `click`, `type`, `wait`, `scroll`, `press`, `upload` with Shadow DOM support on HTTP/HTTPS tabs), plus `split`/`unsplit`, `essential-add`/`essential-remove`, `dedupe`, `sort`, `ws-create`/`ws-rename`/`ws-reorder`/`ws-delete`, and non-destructive `snapshot save/restore` (plus automatic pre-prompt undo in the extension).
 - **Audio, history, screenshots, containers, compact mode & Markdown**: `audio`, `mute`, `media`, `history`, `closed`/`reopen`, `screenshot`, `containers`/`container-create` (`--container` on `open`), `compact`, and `export-md`.
 - **Stdio MCP Server**: `zenctl mcp` exposes 24 Zen tools over JSON-RPC 2.0 (`agy mcp add zenctl -- zenctl mcp`).
 - **Right-click Context Menu**: the extension adds a **Zenctl AI** context menu on pages, selections, and links (summarize page, explain selection, organize into folder, open link in Split View).
@@ -69,6 +69,7 @@ zenctl page inspect <TAB_ID> --filter "Save"
 zenctl page click <TAB_ID> 1
 zenctl page type <TAB_ID> "input[name=q]" "lofi beats" --clear --enter
 zenctl page wait <TAB_ID> --text "Saved" --timeout 10
+zenctl page upload <TAB_ID> "input[type=file]" /path/to/file.png
 
 # Privileged chrome JS escape hatch
 zenctl eval 'return getWindowTabs(win).length;'
@@ -82,6 +83,7 @@ The repo includes the **Zenctl AI** WebExtension under `extension/` that talks t
 - **Persistent sidebar**: `Alt+Shift+S`
 - **Defaults**: `agy --model gemini-helium-medium --mode auto`. Split **Model / Effort** selectors (e.g. `Gemini · Helium` / `Medium`), a **★** button to set and sync the default model/mode across devices via `browser.storage.sync` (with `local` fallback), mode selector (`auto`/`accept-edits`/`plan`), and active-tab context toggle.
 - **Quick actions**: workspace switching pills and one-click unload of inactive workspaces without invoking the LLM.
+- **Attachments & Export**: drag & drop, file picker (`📎`), and image paste in the composer (forwarded to `agy` as local temp files), plus one-click Markdown conversation export (`Export`).
 - **AMO-ready**: declares `data_collection_permissions`, uses static script injection (`selection.js`), and keeps `manifest.json` version synced in CI. Checked with `addons-linter`.
 
 `zenctl init` automatically installs the Native Messaging manifest (`io.zenctl.host`) on Linux, macOS, and Windows.

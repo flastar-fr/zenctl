@@ -62,6 +62,7 @@ Page interaction (HTTP/HTTPS tabs, traverses Shadow DOM):
   zenctl page click <TAB_ID> <REF|SELECTOR> | type <TAB_ID> <REF|SELECTOR> <TEXT> [--clear] [--enter]
   zenctl page wait <TAB_ID> [--text TEXT] [--selector SEL] [--timeout 10]
   zenctl page scroll <TAB_ID> <up|down|top|bottom|REF|SELECTOR> | press <TAB_ID> <KEY>
+  zenctl page upload <TAB_ID> <REF|SELECTOR> <FILE...>
 
 Escape hatch (privileged chrome JS):
   zenctl eval '<JS body returning JSON>' [--arg <JSON>...]
@@ -347,6 +348,11 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
             } => page::wait(cfg, &tab_id, text.as_deref(), selector.as_deref(), timeout),
             PageCommand::Scroll { tab_id, target } => page::scroll(cfg, &tab_id, &target),
             PageCommand::Press { tab_id, key } => page::press(cfg, &tab_id, &key),
+            PageCommand::Upload {
+                tab_id,
+                target,
+                files,
+            } => page::upload(cfg, &tab_id, &target, &files),
         },
         Command::Eval { js, args } => eval::eval(cfg, &js, &args),
         Command::NativeHost => native_host::run_native_host(cfg.host.clone(), cfg.port, cfg.timeout),

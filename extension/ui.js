@@ -10,6 +10,7 @@ const els = {
   statusDot: document.getElementById("status-dot"),
   statusMeta: document.getElementById("status-meta"),
   openSidebarBtn: document.getElementById("open-sidebar-btn"),
+  exportBtn: document.getElementById("export-btn"),
   historyBtn: document.getElementById("history-btn"),
   historyDrawer: document.getElementById("history-drawer"),
   newChatBtn: document.getElementById("new-chat-btn"),
@@ -29,6 +30,9 @@ const els = {
   banner: document.getElementById("banner"),
   messages: document.getElementById("messages"),
   mentionMenu: document.getElementById("mention-menu"),
+  attachmentsStrip: document.getElementById("attachments-strip"),
+  fileInput: document.getElementById("file-input"),
+  attachBtn: document.getElementById("attach-btn"),
   promptInput: document.getElementById("prompt-input"),
   sendBtn: document.getElementById("send-btn"),
   modelBadge: document.getElementById("model-badge"),
@@ -41,6 +45,10 @@ let customSaveTimer = null;
 let mentionCandidates = [];
 let mentionSelectedIdx = 0;
 let mentionRange = null;
+let pendingAttachments = [];
+let dragDepth = 0;
+const MAX_FILE_BYTES = 8 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 12 * 1024 * 1024;
 
 function clearNode(node) {
   while (node.firstChild) node.removeChild(node.firstChild);
@@ -495,6 +503,18 @@ function renderMessages(state) {
       txt.textContent = msg.text;
       wrap.appendChild(txt);
 
+      if (Array.isArray(msg.attachments) && msg.attachments.length > 0) {
+        const attRow = document.createElement("div");
+        attRow.className = "msg-attachments";
+        for (const att of msg.attachments) {
+          const chip = document.createElement("span");
+          chip.className = "msg-att-chip";
+          chip.textContent = `📎 ${att.name}`;
+          attRow.appendChild(chip);
+        }
+        wrap.appendChild(attRow);
+      }
+
       if (msg.context && (msg.context.title || msg.context.url)) {
         const ctx = document.createElement("div");
         ctx.className = "msg-context";
@@ -726,13 +746,139 @@ function updateMentionSuggestions() {
   renderMentionMenu();
 }
 
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} o`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} Ko`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || "");
+      const idx = result.indexOf(",");
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error || new Error("Erreur de lecture fichier"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function renderAttachments() {
+  if (!els.attachmentsStrip) return;
+  clearNode(els.attachmentsStrip);
+  if (pendingAttachments.length === 0) {
+    els.attachmentsStrip.classList.add("hidden");
+    return;
+  }
+  els.attachmentsStrip.classList.remove("hidden");
+  for (const att of pendingAttachments) {
+    const chip = document.createElement("span");
+    chip.className = "attachment-chip";
+    const name = document.createElement("span");
+    name.className = "attachment-name";
+    name.textContent = `${att.name} (${formatBytes(att.size)})`;
+    name.title = att.name;
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "attachment-remove";
+    rm.textContent = "×";
+    rm.title = "Retirer";
+    rm.addEventListener("click", () => {
+      pendingAttachments = pendingAttachments.filter((a) => a.id !== att.id);
+      renderAttachments();
+    });
+    chip.appendChild(name);
+    chip.appendChild(rm);
+    els.attachmentsStrip.appendChild(chip);
+  }
+}
+
+async function addFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  let total = pendingAttachments.reduce((acc, a) => acc + a.size, 0);
+  for (const file of files) {
+    if (pendingAttachments.length >= 10) break;
+    if (file.size > MAX_FILE_BYTES) {
+      els.banner.textContent = `Fichier trop volumineux (${file.name}, max 8 Mo).`;
+      els.banner.classList.remove("hidden");
+      continue;
+    }
+    if (total + file.size > MAX_TOTAL_BYTES) {
+      els.banner.textContent = "Taille totale des pièces jointes limitée à 12 Mo.";
+      els.banner.classList.remove("hidden");
+      continue;
+    }
+    try {
+      const dataBase64 = await readFileAsBase64(file);
+      total += file.size;
+      pendingAttachments.push({
+        id: `att-${Date.now()}-${Math.random()}`,
+        name: file.name || "fichier.bin",
+        mime: file.type || "application/octet-stream",
+        size: file.size,
+        dataBase64,
+      });
+    } catch (_) {}
+  }
+  renderAttachments();
+}
+
+function exportConversationMarkdown() {
+  const msgs = currentState && Array.isArray(currentState.messages) ? currentState.messages : [];
+  if (!msgs.length) {
+    els.banner.textContent = "Aucun message à exporter.";
+    els.banner.classList.remove("hidden");
+    return;
+  }
+  const lines = [
+    "# Zenctl AI — Conversation",
+    "",
+    `- Date : ${new Date().toISOString()}`,
+    `- Modèle : ${currentState.model || "-"}`,
+    "",
+  ];
+  for (const m of msgs) {
+    if (m.role === "user") {
+      lines.push("## Utilisateur", "", m.text || "");
+      if (Array.isArray(m.attachments) && m.attachments.length > 0) {
+        lines.push("", `Pièces jointes : ${m.attachments.map((a) => a.name).join(", ")}`);
+      }
+      lines.push("");
+    } else {
+      lines.push("## Assistant", "", m.text || "");
+      if (m.error) lines.push("", `> Erreur : ${m.error}`);
+      lines.push("");
+    }
+  }
+  const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
+  a.href = url;
+  a.download = `zenctl-chat-${stamp}.md`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function sendPrompt(text) {
   const prompt = String(text !== undefined ? text : els.promptInput.value).trim();
-  if (!prompt) return;
+  const attachmentsToSend = pendingAttachments.slice();
+  if (!prompt && attachmentsToSend.length === 0) return;
   hideMentionMenu();
   els.promptInput.value = "";
+  pendingAttachments = [];
+  renderAttachments();
   autoResizeInput();
-  browser.runtime.sendMessage({ type: "send_prompt", prompt });
+  browser.runtime.sendMessage({
+    type: "send_prompt",
+    prompt,
+    attachments: attachmentsToSend,
+  });
   els.promptInput.focus();
 }
 
@@ -786,6 +932,63 @@ els.promptInput.addEventListener("keydown", (ev) => {
 els.newChatBtn.addEventListener("click", () => {
   browser.runtime.sendMessage({ type: "new_chat" });
 });
+
+if (els.exportBtn) {
+  els.exportBtn.addEventListener("click", exportConversationMarkdown);
+}
+
+if (els.attachBtn && els.fileInput) {
+  els.attachBtn.addEventListener("click", () => els.fileInput.click());
+  els.fileInput.addEventListener("change", () => {
+    if (els.fileInput.files && els.fileInput.files.length > 0) {
+      addFiles(els.fileInput.files);
+      els.fileInput.value = "";
+    }
+  });
+}
+
+els.promptInput.addEventListener("paste", (ev) => {
+  const items = ev.clipboardData && ev.clipboardData.items ? Array.from(ev.clipboardData.items) : [];
+  const files = [];
+  for (const item of items) {
+    if (item.kind === "file") {
+      const f = item.getAsFile();
+      if (f) files.push(f);
+    }
+  }
+  if (files.length > 0) {
+    ev.preventDefault();
+    addFiles(files);
+  }
+});
+
+const appRoot = document.querySelector(".app");
+if (appRoot) {
+  appRoot.addEventListener("dragenter", (ev) => {
+    if (ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes("Files")) {
+      ev.preventDefault();
+      dragDepth += 1;
+      appRoot.classList.add("drag-over");
+    }
+  });
+  appRoot.addEventListener("dragover", (ev) => {
+    if (ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes("Files")) {
+      ev.preventDefault();
+    }
+  });
+  appRoot.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) appRoot.classList.remove("drag-over");
+  });
+  appRoot.addEventListener("drop", (ev) => {
+    dragDepth = 0;
+    appRoot.classList.remove("drag-over");
+    if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length > 0) {
+      ev.preventDefault();
+      addFiles(ev.dataTransfer.files);
+    }
+  });
+}
 
 els.historyBtn.addEventListener("click", () => {
   const hidden = els.historyDrawer.classList.toggle("hidden");

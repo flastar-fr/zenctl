@@ -697,6 +697,17 @@ pub enum PageCommand {
         /// Key name (e.g. Enter, Escape, Space, Tab, ArrowDown, a)
         key: String,
     },
+
+    /// Upload one or more local files to an <input type="file"> or drag-and-drop zone
+    Upload {
+        /// Tab ID (from `zenctl tabs`)
+        tab_id: String,
+        /// Element reference (e.g. "1", "[1]", "@1") or CSS selector
+        target: String,
+        /// One or more local file paths to upload
+        #[arg(required = true)]
+        files: Vec<String>,
+    },
 }
 
 #[cfg(test)]
@@ -862,6 +873,27 @@ mod tests {
             Command::Page {
                 command: PageCommand::Press { ref tab_id, ref key }
             } if tab_id == "tab-1" && key == "Escape"
+        ));
+
+        let upload = Cli::try_parse_from([
+            "zenctl",
+            "page",
+            "upload",
+            "tab-1",
+            "input[type=file]",
+            "/tmp/a.png",
+            "/tmp/b.pdf",
+        ])
+        .unwrap();
+        assert!(matches!(
+            upload.command,
+            Command::Page {
+                command: PageCommand::Upload {
+                    ref tab_id,
+                    ref target,
+                    ref files
+                }
+            } if tab_id == "tab-1" && target == "input[type=file]" && files == &vec!["/tmp/a.png", "/tmp/b.pdf"]
         ));
     }
 }

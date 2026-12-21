@@ -192,6 +192,9 @@ fn format_element_line(el: &Value) -> String {
     if el.get("disabled").and_then(Value::as_bool).unwrap_or(false) {
         states.push("disabled");
     }
+    if el.get("hidden").and_then(Value::as_bool).unwrap_or(false) {
+        states.push("hidden");
+    }
     if let Some(checked) = el.get("checked").and_then(Value::as_bool) {
         states.push(if checked { "checked" } else { "unchecked" });
     }
@@ -339,6 +342,7 @@ const FRAME_DOM_HELPERS: &str = r#"
       href,
       value,
       disabled,
+      hidden: !isVisible(el),
       checked,
       expanded,
     };
@@ -504,7 +508,9 @@ pub fn inspect(
             if (seenEl.has(el)) continue;
             seenEl.add(el);
             if (!isInteractive(el)) continue;
-            if (!isVisible(el)) continue;
+            const isFileInput = (el.localName || el.tagName || "").toLowerCase() === "input"
+              && (el.type || "").toLowerCase() === "file";
+            if (!isVisible(el) && !isFileInput) continue;
             collected.push(el);
           }}
         }}
@@ -900,6 +906,247 @@ pub fn press(cfg: &ConnConfig, tab_id: &str, key: &str) -> Result<()> {
     Ok(())
 }
 
+const MAX_UPLOAD_FILE_BYTES: u64 = 50 * 1024 * 1024;
+
+pub fn infer_mime_type(path: &std::path::Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
+        "txt" => "text/plain",
+        "md" => "text/markdown",
+        "json" => "application/json",
+        "csv" => "text/csv",
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "js" | "mjs" => "application/javascript",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "zip" => "application/zip",
+        "tar" => "application/x-tar",
+        "gz" => "application/gzip",
+        _ => "application/octet-stream",
+    }
+}
+
+pub fn prepare_upload_files(paths: &[String]) -> Result<Vec<Value>> {
+    if paths.is_empty() {
+        bail!("Specify at least one file path to upload.");
+    }
+    let mut out = Vec::with_capacity(paths.len());
+    for raw in paths {
+        let p = std::path::Path::new(raw);
+        let canon = std::fs::canonicalize(p)
+            .map_err(|e| anyhow::anyhow!("Cannot access file '{raw}': {e}"))?;
+        let meta = std::fs::metadata(&canon)
+            .map_err(|e| anyhow::anyhow!("Cannot stat file '{}': {e}", canon.display()))?;
+        if !meta.is_file() {
+            bail!("Upload target is not a regular file: '{}'", canon.display());
+        }
+        if meta.len() > MAX_UPLOAD_FILE_BYTES {
+            bail!(
+                "File '{}' exceeds 50 MiB limit ({} bytes).",
+                canon.display(),
+                meta.len()
+            );
+        }
+        let name = canon
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("upload.bin")
+            .to_string();
+        let mime = infer_mime_type(&canon);
+        out.push(json!({
+            "path": canon.display().to_string(),
+            "name": name,
+            "mime": mime,
+            "size": meta.len(),
+        }));
+    }
+    Ok(out)
+}
+
+pub fn upload(cfg: &ConnConfig, tab_id: &str, target: &str, files: &[String]) -> Result<()> {
+    let parsed = parse_target(target)?;
+    let prepared = prepare_upload_files(files)?;
+    let spec_json = parsed.to_json();
+
+    let mut client = MarionetteClient::connect(&cfg.host, cfg.port, cfg.timeout.max(30))?;
+
+    let chrome_script = format!(
+        r#"{JS_HELPERS}
+        const [tabId, targetSpec, fileInfos, frameHelpers] = arguments;
+        const found = findTabById(tabId);
+        if (!found) throw new Error(`Tab not found: ${{tabId}}`);
+        const {{ win, tab }} = found;
+        if (tab.hasAttribute("pending")) {{
+          throw new Error(`Tab ${{tabId}} is unloaded (pending). Run \`zenctl reload ${{tabId}}\` first to load it in the background.`);
+        }}
+        const url = tab.linkedBrowser?.currentURI?.spec || "";
+        if (!/^https?:\/\//i.test(url)) {{
+          throw new Error(`Refusing to access privileged or non-HTTP(S) page URL: ${{url || "(empty)"}}`);
+        }}
+        const mm = tab.linkedBrowser?.messageManager;
+        if (!mm) throw new Error(`Tab ${{tabId}} has no messageManager.`);
+
+        const payloadFiles = [];
+        for (const f of fileInfos) {{
+          const bytes = await IOUtils.read(f.path);
+          payloadFiles.push({{
+            name: f.name,
+            mime: f.mime,
+            bytes,
+            lastModified: Date.now(),
+          }});
+        }}
+
+        const prevSelectedTab = win.gBrowser.selectedTab;
+        const isBackground = Boolean(prevSelectedTab && prevSelectedTab !== tab);
+
+        const baseId = "zenctl-upload-" + Date.now() + "-" + Math.random();
+        const readyMsgId = baseId + "-ready";
+        const dataMsgId = baseId + "-data";
+        const resultMsgId = baseId + "-result";
+
+        const frameScript = "(function() {{\n"
+          + "const __readyId = " + JSON.stringify(readyMsgId) + ";\n"
+          + "const __dataId = " + JSON.stringify(dataMsgId) + ";\n"
+          + "const __resultId = " + JSON.stringify(resultMsgId) + ";\n"
+          + frameHelpers + "\n"
+          + `function onData(msg) {{
+            removeMessageListener(__dataId, onData);
+            try {{
+              const {{ targetSpec, files }} = msg.data;
+              const el = resolveTarget(targetSpec);
+              const elWin = el.ownerDocument?.defaultView || content;
+              const dt = new elWin.DataTransfer();
+              for (const f of files) {{
+                const fileObj = new elWin.File([f.bytes], f.name, {{
+                  type: f.mime || "application/octet-stream",
+                  lastModified: f.lastModified || Date.now(),
+                }});
+                dt.items.add(fileObj);
+              }}
+              const tag = (el.localName || el.tagName || "").toLowerCase();
+              let mode = "drop";
+              if (tag === "input" && (el.type || "").toLowerCase() === "file") {{
+                el.files = dt.files;
+                el.dispatchEvent(new elWin.Event("input", {{ bubbles: true, composed: true }}));
+                el.dispatchEvent(new elWin.Event("change", {{ bubbles: true, composed: true }}));
+                mode = "input";
+              }} else {{
+                for (const evName of ["dragenter", "dragover", "drop"]) {{
+                  let ev;
+                  try {{
+                    ev = new elWin.DragEvent(evName, {{
+                      bubbles: true,
+                      cancelable: true,
+                      composed: true,
+                      dataTransfer: dt,
+                    }});
+                  }} catch (_) {{
+                    ev = new elWin.Event(evName, {{ bubbles: true, cancelable: true, composed: true }});
+                    try {{ Object.defineProperty(ev, "dataTransfer", {{ value: dt }}); }} catch (_e) {{}}
+                  }}
+                  el.dispatchEvent(ev);
+                }}
+              }}
+              sendAsyncMessage(__resultId, {{
+                ok: true,
+                mode,
+                url: content.location?.href || "",
+                uploadedCount: dt.files.length,
+                files: files.map(f => f.name),
+              }});
+            }} catch (err) {{
+              sendAsyncMessage(__resultId, {{
+                __zenctlError: String(err && err.message ? err.message : err),
+              }});
+            }}
+          }}
+          addMessageListener(__dataId, onData);
+          sendAsyncMessage(__readyId, {{ ready: true }});
+        }})();`;
+
+        const result = await new Promise((resolve, reject) => {{
+          const timer = win.setTimeout(() => {{
+            mm.removeMessageListener(readyMsgId, onReady);
+            mm.removeMessageListener(resultMsgId, onResult);
+            reject(new Error(`Timed out uploading files to tab ${{tabId}}`));
+          }}, 15000);
+          function onReady() {{
+            mm.removeMessageListener(readyMsgId, onReady);
+            mm.sendAsyncMessage(dataMsgId, {{ targetSpec, files: payloadFiles }});
+          }}
+          function onResult(msg) {{
+            win.clearTimeout(timer);
+            mm.removeMessageListener(readyMsgId, onReady);
+            mm.removeMessageListener(resultMsgId, onResult);
+            resolve(msg.data);
+          }}
+          mm.addMessageListener(readyMsgId, onReady);
+          mm.addMessageListener(resultMsgId, onResult);
+          try {{
+            mm.loadFrameScript("data:application/javascript;charset=utf-8," + encodeURIComponent(frameScript), false);
+          }} catch (e) {{
+            win.clearTimeout(timer);
+            mm.removeMessageListener(readyMsgId, onReady);
+            mm.removeMessageListener(resultMsgId, onResult);
+            reject(e);
+          }}
+        }});
+
+        if (isBackground && prevSelectedTab && !prevSelectedTab.closing && win.gBrowser.selectedTab !== prevSelectedTab) {{
+          win.gBrowser.selectedTab = prevSelectedTab;
+        }}
+        if (result && typeof result.__zenctlError === "string") {{
+          return {{ __zenctlError: result.__zenctlError }};
+        }}
+        return {{
+          id: tab.id || tab.linkedPanel || tabId,
+          ...result,
+        }};
+        "#
+    );
+
+    let data = client.exec_chrome_js(
+        &chrome_script,
+        &[json!(tab_id), spec_json, json!(prepared), json!(FRAME_DOM_HELPERS)],
+    )?;
+
+    if let Some(err) = data.get("__zenctlError").and_then(Value::as_str) {
+        bail!("{err}");
+    }
+    if let Some(url) = data.get("url").and_then(Value::as_str) {
+        if !url.is_empty() {
+            validate_page_url(url)?;
+        }
+    }
+
+    if cfg.json {
+        return print_json(&data);
+    }
+
+    let count = data
+        .get("uploadedCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(prepared.len() as u64);
+    let mode = data.get("mode").and_then(Value::as_str).unwrap_or("input");
+    println!("Uploaded {count} file(s) to {target} on tab {tab_id} (mode={mode}).");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1027,5 +1274,25 @@ mod tests {
         assert!(out.contains("[1] a \"More information...\" href=https://www.iana.org/domains/example"));
         assert!(out.contains("[2] input[type=checkbox] aria=\"Accept\" name=\"agree\" (checked)"));
         assert!(out.ends_with("\n</untrusted_browser_data>"));
+    }
+
+    #[test]
+    fn infers_mime_types_and_prepares_upload_files() {
+        assert_eq!(infer_mime_type(std::path::Path::new("photo.PNG")), "image/png");
+        assert_eq!(infer_mime_type(std::path::Path::new("doc.pdf")), "application/pdf");
+        assert_eq!(infer_mime_type(std::path::Path::new("data.bin")), "application/octet-stream");
+
+        assert!(prepare_upload_files(&[]).is_err());
+        assert!(prepare_upload_files(&["/nonexistent/zenctl-missing-file.txt".to_string()]).is_err());
+        assert!(prepare_upload_files(&[std::env::temp_dir().display().to_string()]).is_err());
+
+        let tmp = std::env::temp_dir().join(format!("zenctl-upload-test-{}.txt", std::process::id()));
+        std::fs::write(&tmp, b"hello zenctl").unwrap();
+        let res = prepare_upload_files(&[tmp.display().to_string()]).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0]["mime"], "text/plain");
+        assert_eq!(res[0]["size"], 12);
     }
 }

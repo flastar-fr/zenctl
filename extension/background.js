@@ -536,9 +536,19 @@ async function captureActiveTabContext() {
   }
 }
 
-async function handleSendPrompt(rawPrompt) {
+async function handleSendPrompt(rawPrompt, rawAttachments) {
   const prompt = String(rawPrompt || "").trim();
-  if (!prompt || state.isRunning) return { ok: false };
+  const attachments = Array.isArray(rawAttachments)
+    ? rawAttachments.filter(
+        (a) =>
+          a &&
+          typeof a.name === "string" &&
+          typeof a.dataBase64 === "string" &&
+          a.dataBase64.length > 0
+      )
+    : [];
+  if ((!prompt && attachments.length === 0) || state.isRunning) return { ok: false };
+  const effectivePrompt = prompt || "Analyse les fichiers joints.";
 
   const runId = `run-${Date.now()}-${++runCounter}`;
   const context = state.includeTabContext ? await captureActiveTabContext() : null;
@@ -546,7 +556,12 @@ async function handleSendPrompt(rawPrompt) {
 
   state.messages.push({
     role: "user",
-    text: prompt,
+    text: effectivePrompt,
+    attachments: attachments.map((a) => ({
+      name: a.name,
+      mime: a.mime || "application/octet-stream",
+      size: a.size || 0,
+    })),
     context: context && context.activeTab ? context.activeTab : null,
     timestamp: Date.now(),
   });
@@ -571,12 +586,17 @@ async function handleSendPrompt(rawPrompt) {
   const sent = sendHost({
     type: "prompt",
     id: runId,
-    prompt,
+    prompt: effectivePrompt,
     model: state.model,
     mode: state.mode,
     conversationId: state.conversationId,
     customInstructions: state.customInstructions,
     context,
+    attachments: attachments.map((a) => ({
+      name: a.name,
+      mime: a.mime || "application/octet-stream",
+      dataBase64: a.dataBase64,
+    })),
   });
 
   if (!sent) {
@@ -690,7 +710,7 @@ browser.runtime.onMessage.addListener((msg) => {
       return Promise.resolve({ ok: true });
 
     case "send_prompt":
-      return handleSendPrompt(msg.prompt);
+      return handleSendPrompt(msg.prompt, msg.attachments);
 
     case "cancel_run":
       if (state.activeRunId) {

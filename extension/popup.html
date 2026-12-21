@@ -16,6 +16,7 @@
         </div>
         <div class="topbar-actions">
           <button id="open-sidebar-btn" class="icon-btn" type="button" title="Ouvrir la sidebar">Sidebar</button>
+          <button id="export-btn" class="icon-btn" type="button" title="Exporter la conversation en Markdown">Export</button>
           <button id="history-btn" class="icon-btn" type="button" title="Historique des conversations">Hist.</button>
           <button id="settings-btn" class="icon-btn" type="button" title="Modèle, instructions &amp; macros">Réglages</button>
           <button id="new-chat-btn" class="icon-btn" type="button" title="Nouvelle conversation">+ New</button>
@@ -74,7 +75,10 @@
 
       <footer class="composer">
         <div id="mention-menu" class="mention-menu hidden"></div>
+        <div id="attachments-strip" class="attachments-strip hidden"></div>
         <div class="composer-row">
+          <input id="file-input" type="file" multiple hidden />
+          <button id="attach-btn" class="attach-btn" type="button" title="Joindre un fichier (ou glisser-déposer / coller)">📎</button>
           <textarea
             id="prompt-input"
             class="composer-input"
