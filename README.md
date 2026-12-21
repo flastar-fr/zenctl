@@ -4,7 +4,7 @@ CLI tool written in Rust to control **Zen Browser** (tabs, workspaces, tab folde
 
 ## Features
 
-- **Cross-platform `init` & `launch`**: configures Zen Browser to start with `--marionette` and `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1` on Linux (native & Flatpak `.desktop`), Windows (user env + `.lnk` shortcuts), and macOS (LaunchAgent + wrapper).
+- **Cross-platform `init` & `launch`**: configures Zen Browser to start with `--marionette` and `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1` on Linux (native & Flatpak `.desktop`), Windows (user env + `.lnk` shortcuts), and macOS (LaunchAgent + wrapper), registers the Native Messaging host, and installs idempotent `userChrome.css` / `user.js` tweaks (hides the Marionette robot indicator and makes the extension sidebar smoothly resizable).
 - **Full workspace visibility**: uses `gZenWorkspaces.allStoredTabs` and persistent tab IDs, so unloaded tabs in inactive workspaces are listed and controllable just like active tabs.
 - **Tab folders support**: list, create (including subfolders and custom emoji/URL icons), add/remove tabs, rename, move across workspaces, collapse/expand, unload, and delete (with `--keep-tabs`).
 - **AI-friendly**: global `--json` output, deterministic exit codes (`0` ok, `1` error, `2` Marionette unreachable), and full documentation embedded directly in the binary via `zenctl docs`.
@@ -70,7 +70,7 @@ The repo includes the **Zenctl AI** WebExtension under `extension/` that talks t
 
 - **Quick popup**: `Alt+Shift+Z`
 - **Persistent sidebar**: `Alt+Shift+S`
-- **Defaults**: `agy --model gemini-helium-medium --mode auto` (model, mode `auto`/`accept-edits`/`plan`, and active-tab context toggle are all changeable in the UI and synced via `browser.storage.sync` with `local` fallback).
+- **Defaults**: `agy --model gemini-helium-medium --mode auto`. Split **Model / Effort** selectors (e.g. `Gemini · Helium` / `Medium`), a **★** button to set and sync the default model/mode across devices via `browser.storage.sync` (with `local` fallback), mode selector (`auto`/`accept-edits`/`plan`), and active-tab context toggle.
 - **Quick actions**: workspace switching pills and one-click unload of inactive workspaces without invoking the LLM.
 - **AMO-ready**: declares `data_collection_permissions`, uses static script injection (`selection.js`), and keeps `manifest.json` version synced in CI. Checked with `addons-linter`.
 
@@ -110,4 +110,4 @@ The extension declares a self-hosted `update_url` pointing to `https://github.co
    - `AMO_JWT_ISSUER` (JWT issuer / API key)
    - `AMO_JWT_SECRET` (JWT secret / API secret)
 
-Without those secrets, CI still succeeds and publishes an unsigned `zenctl-extension.xpi` (with a warning and no `updates.json`). Once signed and installed on each PC, Zen Browser updates the extension automatically on every new release.
+Without those secrets, CI still succeeds and publishes an unsigned `zenctl-extension.xpi` (with a warning and no `updates.json`). AMO signing runs in a separate non-blocking job (5-minute approval timeout) only when `extension/` changes since the last tag (or when manually triggered with `force_extension: true`). If signing is skipped or times out while pending review, the previous `updates.json` is carried forward so the Rust binaries still release cleanly and `releases/latest/download/updates.json` stays valid.

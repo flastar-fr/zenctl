@@ -3,6 +3,12 @@ name: release
 on:
   push:
     branches: [ "master" ]
+  workflow_dispatch:
+    inputs:
+      force_extension:
+        description: "Force signing and publishing a new Zen extension version even if extension/ did not change"
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -49,19 +55,42 @@ jobs:
           name: ${{ matrix.asset_name }}
           path: staging/${{ matrix.asset_name }}
 
-      - name: Package Zen Extension (.xpi)
-        if: matrix.os == 'ubuntu-latest'
+  extension:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Package & Sign Zen Extension (non-blocking)
+        id: ext
         shell: bash
         env:
           AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
-          EXT_VERSION: ${{ steps.get_ver.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
+          FORCE_EXT: ${{ github.event.inputs.force_extension }}
         run: |
+          set -e
           mkdir -p staging
+          VER=$(grep '^version =' Cargo.toml | cut -d '"' -f 2)
+          export EXT_VERSION="$VER"
 
-          # Ensure extension/manifest.json matches Cargo.toml version
-          python3 -c '
+          LAST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          CHANGED="false"
+          if [ "$FORCE_EXT" = "true" ] || [ -z "$LAST_TAG" ]; then
+            CHANGED="true"
+          elif ! git diff --quiet "$LAST_TAG" HEAD -- extension/; then
+            CHANGED="true"
+          fi
+
+          SIGNED_OK="false"
+          if [ "$CHANGED" = "true" ]; then
+            # Ensure extension/manifest.json matches Cargo.toml version
+            python3 -c '
           import json, os, pathlib
           p = pathlib.Path("extension/manifest.json")
           data = json.loads(p.read_text(encoding="utf-8"))
@@ -69,18 +98,20 @@ jobs:
           p.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
           '
 
-          if [ -n "$AMO_JWT_ISSUER" ] && [ -n "$AMO_JWT_SECRET" ]; then
-            npx --yes web-ext sign \
-              --source-dir extension \
-              --artifacts-dir staging/signed \
-              --channel=unlisted \
-              --api-key="$AMO_JWT_ISSUER" \
-              --api-secret="$AMO_JWT_SECRET"
-            SIGNED_XPI=$(ls staging/signed/*.xpi | head -n 1)
-            cp "$SIGNED_XPI" staging/zenctl-extension.xpi
+            if [ -n "$AMO_JWT_ISSUER" ] && [ -n "$AMO_JWT_SECRET" ]; then
+              echo "Changes detected in extension/ (last tag: ${LAST_TAG:-none}); signing v$VER on AMO..."
+              if npx --yes web-ext sign \
+                --source-dir extension \
+                --artifacts-dir staging/signed \
+                --channel=unlisted \
+                --approval-timeout 300000 \
+                --api-key="$AMO_JWT_ISSUER" \
+                --api-secret="$AMO_JWT_SECRET"; then
+                SIGNED_XPI=$(ls staging/signed/*.xpi | head -n 1)
+                cp "$SIGNED_XPI" staging/zenctl-extension.xpi
 
-            SHA256=$(sha256sum staging/zenctl-extension.xpi | awk '{print $1}')
-            SHA256="$SHA256" python3 -c '
+                SHA256=$(sha256sum staging/zenctl-extension.xpi | awk '{print $1}')
+                SHA256="$SHA256" python3 -c '
           import json, os, pathlib
           ver = os.environ["EXT_VERSION"]
           repo = os.environ["REPO"]
@@ -107,20 +138,32 @@ jobs:
               json.dumps(updates, indent=2) + "\n", encoding="utf-8"
           )
           '
+                SIGNED_OK="true"
+              else
+                echo "::warning::AMO signing did not complete within 5 minutes (may be pending manual review). Proceeding with Rust release and carrying forward previous updates.json."
+              fi
+            else
+              echo "::warning::AMO_JWT_ISSUER / AMO_JWT_SECRET not set; packaging unsigned zenctl-extension.xpi."
+              (cd extension && zip -r ../staging/zenctl-extension.xpi .)
+            fi
           else
-            echo "::warning::AMO_JWT_ISSUER / AMO_JWT_SECRET not set; packaging unsigned zenctl-extension.xpi without updates.json."
-            (cd extension && zip -r ../staging/zenctl-extension.xpi .)
+            echo "No changes in extension/ since $LAST_TAG; skipping AMO signing."
+          fi
+
+          # Carry forward updates.json from latest release so releases/latest/download/updates.json stays valid.
+          if [ "$SIGNED_OK" != "true" ]; then
+            gh release download --repo "$REPO" --pattern updates.json --dir staging 2>/dev/null || \
+              echo "No previous updates.json found on latest release."
           fi
 
       - name: Upload Zen Extension Artifact
-        if: matrix.os == 'ubuntu-latest'
         uses: actions/upload-artifact@v4
         with:
           name: zenctl-extension.xpi
           path: staging/zenctl-extension.xpi
+          if-no-files-found: ignore
 
       - name: Upload Extension Update Manifest
-        if: matrix.os == 'ubuntu-latest'
         uses: actions/upload-artifact@v4
         with:
           name: updates.json
@@ -128,7 +171,7 @@ jobs:
           if-no-files-found: ignore
 
   release-and-bump:
-    needs: build
+    needs: [build, extension]
     runs-on: ubuntu-latest
     permissions:
       contents: write
