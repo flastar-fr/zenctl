@@ -103,6 +103,13 @@ The release binary is output to `target/release/zenctl` (or `target/release/zenc
 
 Marionette listens only on `127.0.0.1:2828` (local loopback) by default. Enabling `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1` grants local clients full privileged control over Zen Browser while `--marionette` is active. Run `zenctl init --uninstall` to revert launcher and native-host configuration at any time.
 
+### Pour les mises à jour / Self-Update
+
+```bash
+zenctl self-update --check   # Check for a newer GitHub Release
+zenctl self-update           # Download and atomically replace the binary
+```
+
 ## Releases & Automatic Extension Updates
 
 Pushes to `master` trigger `.github/workflows/release.yml`, which builds binaries for Linux (`zenctl-linux-x64`) and Windows (`zenctl-windows-x64.exe`), publishes a GitHub Release, and bumps the patch version in `Cargo.toml`, `Cargo.lock`, and `extension/manifest.json`.

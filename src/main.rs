@@ -9,8 +9,8 @@ mod setup;
 use clap::Parser;
 use cli::{Cli, Command, FolderCommand, SnapshotCommand};
 use commands::{
-    bookmarks, eval, extras, folders, media_history, snapshots, status, tabs, workspaces,
-    ConnConfig,
+    bookmarks, eval, extras, folders, media_history, self_update, snapshots, status, tabs,
+    workspaces, ConnConfig,
 };
 use marionette::MarionetteError;
 use setup::{launch_zen, print_init_report, run_init, InitOptions};
@@ -322,5 +322,6 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
         Command::Eval { js, args } => eval::eval(cfg, &js, &args),
         Command::NativeHost => native_host::run_native_host(cfg.host.clone(), cfg.port, cfg.timeout),
         Command::Mcp => mcp::run_mcp_server(cfg),
+        Command::SelfUpdate { check, force, repo } => self_update::run(cfg, check, force, &repo),
     }
 }

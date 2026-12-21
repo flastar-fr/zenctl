@@ -3,6 +3,7 @@ pub mod eval;
 pub mod extras;
 pub mod folders;
 pub mod media_history;
+pub mod self_update;
 pub mod snapshots;
 pub mod status;
 pub mod tabs;

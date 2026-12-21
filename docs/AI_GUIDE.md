@@ -147,6 +147,11 @@ If a name/substring matches multiple workspaces or folders, `zenctl` returns an 
 
 ## 5. Complete Command Reference
 
+### Setup & Self-Update
+- `zenctl init [--check | --dry-run | --uninstall | --launch]`
+- `zenctl launch [--bin PATH] [--wait SECS]`
+- `zenctl self-update [--check] [--force]` — check for or atomically install the latest GitHub Release binary (and restart `native-host`).
+
 ### Docs
 - `zenctl docs` — print this full guide.
 - `zenctl docs --short` — print a compact cheat sheet.

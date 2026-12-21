@@ -444,6 +444,19 @@ pub enum Command {
 
     /// Run as a stdio MCP (Model Context Protocol) server exposing Zen tools
     Mcp,
+
+    /// Update zenctl binary in-place from the latest GitHub Release
+    SelfUpdate {
+        /// Only check whether a newer version is available
+        #[arg(long)]
+        check: bool,
+        /// Reinstall even if already on the latest version
+        #[arg(long)]
+        force: bool,
+        /// GitHub repository in owner/name format
+        #[arg(long, default_value = "flastar-fr/zenctl")]
+        repo: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
