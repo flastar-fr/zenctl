@@ -412,11 +412,14 @@ fn run_page_frame_script(
         if (!/^https?:\/\//i.test(url)) {{
           throw new Error(`Refusing to access privileged or non-HTTP(S) page URL: ${{url || "(empty)"}}`);
         }}
-        const mm = tab.linkedBrowser?.messageManager;
+        const browser = tab.linkedBrowser;
+        const mm = browser?.messageManager;
         if (!mm) throw new Error(`Tab ${{tabId}} has no messageManager.`);
 
         const prevSelectedTab = win.gBrowser.selectedTab;
         const isBackground = Boolean(prevSelectedTab && prevSelectedTab !== tab);
+        const prevDocShellActive = !!browser.docShellIsActive;
+        const prevRenderLayers = !!browser.renderLayers;
 
         const msgId = "zenctl-page-" + Date.now() + "-" + Math.random();
         const wrapped = "(async () => {{\n"
@@ -429,25 +432,44 @@ fn run_page_frame_script(
           + "}}\n"
           + "}})();";
 
-        const result = await new Promise((resolve, reject) => {{
-          const timer = win.setTimeout(() => {{
-            mm.removeMessageListener(msgId, onMsg);
-            reject(new Error(`Timed out interacting with tab ${{tabId}}`));
-          }}, timeoutMs);
-          function onMsg(msg) {{
-            win.clearTimeout(timer);
-            mm.removeMessageListener(msgId, onMsg);
-            resolve(msg.data);
-          }}
-          mm.addMessageListener(msgId, onMsg);
+        let activatedBg = false;
+        if (isBackground && !prevDocShellActive) {{
           try {{
-            mm.loadFrameScript("data:application/javascript;charset=utf-8," + encodeURIComponent(wrapped), false);
-          }} catch (e) {{
-            win.clearTimeout(timer);
-            mm.removeMessageListener(msgId, onMsg);
-            reject(e);
+            browser.renderLayers = true;
+            browser.docShellIsActive = true;
+            activatedBg = true;
+          }} catch (_) {{}}
+        }}
+
+        let result;
+        try {{
+          result = await new Promise((resolve, reject) => {{
+            const timer = win.setTimeout(() => {{
+              mm.removeMessageListener(msgId, onMsg);
+              reject(new Error(`Timed out interacting with tab ${{tabId}}`));
+            }}, timeoutMs);
+            function onMsg(msg) {{
+              win.clearTimeout(timer);
+              mm.removeMessageListener(msgId, onMsg);
+              resolve(msg.data);
+            }}
+            mm.addMessageListener(msgId, onMsg);
+            try {{
+              mm.loadFrameScript("data:application/javascript;charset=utf-8," + encodeURIComponent(wrapped), false);
+            }} catch (e) {{
+              win.clearTimeout(timer);
+              mm.removeMessageListener(msgId, onMsg);
+              reject(e);
+            }}
+          }});
+        }} finally {{
+          if (activatedBg && win.gBrowser.selectedTab !== tab) {{
+            try {{
+              browser.docShellIsActive = prevDocShellActive;
+              browser.renderLayers = prevRenderLayers;
+            }} catch (_) {{}}
           }}
-        }});
+        }}
 
         if (isBackground && prevSelectedTab && !prevSelectedTab.closing && win.gBrowser.selectedTab !== prevSelectedTab) {{
           win.gBrowser.selectedTab = prevSelectedTab;
@@ -589,6 +611,9 @@ pub fn click(cfg: &ConnConfig, tab_id: &str, target: &str) -> Result<()> {
         }} else {{
           el.dispatchEvent(new elWin.MouseEvent("click", mouseOpts));
         }}
+        if (__isBackground) {{
+          await new Promise(r => content.setTimeout(r, 80));
+        }}
 
         const desc = describeElement(el, targetSpec.kind === "ref" ? targetSpec.value : 0);
         sendAsyncMessage(__msgId, {{
@@ -700,6 +725,9 @@ pub fn type_text(
           el.dispatchEvent(new elWin.KeyboardEvent("keydown", keyOpts));
           el.dispatchEvent(new elWin.KeyboardEvent("keypress", keyOpts));
           el.dispatchEvent(new elWin.KeyboardEvent("keyup", keyOpts));
+        }}
+        if (__isBackground) {{
+          await new Promise(r => content.setTimeout(r, 80));
         }}
 
         const info = describeElement(el, targetSpec.kind === "ref" ? targetSpec.value : 0);
@@ -997,7 +1025,8 @@ pub fn upload(cfg: &ConnConfig, tab_id: &str, target: &str, files: &[String]) ->
         if (!/^https?:\/\//i.test(url)) {{
           throw new Error(`Refusing to access privileged or non-HTTP(S) page URL: ${{url || "(empty)"}}`);
         }}
-        const mm = tab.linkedBrowser?.messageManager;
+        const browser = tab.linkedBrowser;
+        const mm = browser?.messageManager;
         if (!mm) throw new Error(`Tab ${{tabId}} has no messageManager.`);
 
         const payloadFiles = [];
@@ -1013,6 +1042,8 @@ pub fn upload(cfg: &ConnConfig, tab_id: &str, target: &str, files: &[String]) ->
 
         const prevSelectedTab = win.gBrowser.selectedTab;
         const isBackground = Boolean(prevSelectedTab && prevSelectedTab !== tab);
+        const prevDocShellActive = !!browser.docShellIsActive;
+        const prevRenderLayers = !!browser.renderLayers;
 
         const baseId = "zenctl-upload-" + Date.now() + "-" + Math.random();
         const readyMsgId = baseId + "-ready";
@@ -1079,33 +1110,52 @@ pub fn upload(cfg: &ConnConfig, tab_id: &str, target: &str, files: &[String]) ->
           sendAsyncMessage(__readyId, {{ ready: true }});
         }})();`;
 
-        const result = await new Promise((resolve, reject) => {{
-          const timer = win.setTimeout(() => {{
-            mm.removeMessageListener(readyMsgId, onReady);
-            mm.removeMessageListener(resultMsgId, onResult);
-            reject(new Error(`Timed out uploading files to tab ${{tabId}}`));
-          }}, 15000);
-          function onReady() {{
-            mm.removeMessageListener(readyMsgId, onReady);
-            mm.sendAsyncMessage(dataMsgId, {{ targetSpec, files: payloadFiles }});
-          }}
-          function onResult(msg) {{
-            win.clearTimeout(timer);
-            mm.removeMessageListener(readyMsgId, onReady);
-            mm.removeMessageListener(resultMsgId, onResult);
-            resolve(msg.data);
-          }}
-          mm.addMessageListener(readyMsgId, onReady);
-          mm.addMessageListener(resultMsgId, onResult);
+        let activatedBg = false;
+        if (isBackground && !prevDocShellActive) {{
           try {{
-            mm.loadFrameScript("data:application/javascript;charset=utf-8," + encodeURIComponent(frameScript), false);
-          }} catch (e) {{
-            win.clearTimeout(timer);
-            mm.removeMessageListener(readyMsgId, onReady);
-            mm.removeMessageListener(resultMsgId, onResult);
-            reject(e);
+            browser.renderLayers = true;
+            browser.docShellIsActive = true;
+            activatedBg = true;
+          }} catch (_) {{}}
+        }}
+
+        let result;
+        try {{
+          result = await new Promise((resolve, reject) => {{
+            const timer = win.setTimeout(() => {{
+              mm.removeMessageListener(readyMsgId, onReady);
+              mm.removeMessageListener(resultMsgId, onResult);
+              reject(new Error(`Timed out uploading files to tab ${{tabId}}`));
+            }}, 15000);
+            function onReady() {{
+              mm.removeMessageListener(readyMsgId, onReady);
+              mm.sendAsyncMessage(dataMsgId, {{ targetSpec, files: payloadFiles }});
+            }}
+            function onResult(msg) {{
+              win.clearTimeout(timer);
+              mm.removeMessageListener(readyMsgId, onReady);
+              mm.removeMessageListener(resultMsgId, onResult);
+              resolve(msg.data);
+            }}
+            mm.addMessageListener(readyMsgId, onReady);
+            mm.addMessageListener(resultMsgId, onResult);
+            try {{
+              mm.loadFrameScript("data:application/javascript;charset=utf-8," + encodeURIComponent(frameScript), false);
+            }} catch (e) {{
+              win.clearTimeout(timer);
+              mm.removeMessageListener(readyMsgId, onReady);
+              mm.removeMessageListener(resultMsgId, onResult);
+              reject(e);
+            }}
+          }});
+        }} finally {{
+          if (activatedBg && win.gBrowser.selectedTab !== tab) {{
+            try {{
+              browser.docShellIsActive = prevDocShellActive;
+              browser.renderLayers = prevRenderLayers;
+            }} catch (_) {{}}
           }}
-        }});
+        }}
 
         if (isBackground && prevSelectedTab && !prevSelectedTab.closing && win.gBrowser.selectedTab !== prevSelectedTab) {{
           win.gBrowser.selectedTab = prevSelectedTab;
