@@ -20,7 +20,9 @@ const els = {
   newChatBtn: document.getElementById("new-chat-btn"),
   settingsBtn: document.getElementById("settings-btn"),
   controlsBar: document.getElementById("controls-bar"),
-  modelSelect: document.getElementById("model-select"),
+  modelFamilySelect: document.getElementById("model-family-select"),
+  modelEffortSelect: document.getElementById("model-effort-select"),
+  setDefaultBtn: document.getElementById("set-default-btn"),
   modeSelect: document.getElementById("mode-select"),
   ctxCheckbox: document.getElementById("ctx-checkbox"),
   wsStrip: document.getElementById("ws-strip"),
@@ -154,26 +156,134 @@ function renderMarkdownInto(container, markdown) {
   }
 }
 
-function renderModels(state) {
-  const existingIds = [...els.modelSelect.options].map((o) => o.value);
-  const newIds = state.models.map((m) => m.id);
-  if (existingIds.join(",") !== newIds.join(",")) {
-    clearNode(els.modelSelect);
-    for (const m of state.models) {
-      const opt = document.createElement("option");
-      opt.value = m.id;
-      opt.textContent = m.label || m.id;
-      els.modelSelect.appendChild(opt);
+const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
+let groupedModels = [];
+
+function formatFamilyLabel(rawFamily) {
+  const trimmed = rawFamily.trim();
+  const match = trimmed.match(/^(Gemini|Claude)\s+(.+)$/i);
+  if (match) {
+    return `${match[1]} · ${match[2]}`;
+  }
+  return trimmed;
+}
+
+function parseModelEntry(m) {
+  const label = String(m.label || m.id || "").trim();
+  const match = label.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
+  if (match) {
+    const familyKey = match[1].trim();
+    const effort = match[2].trim();
+    return {
+      id: m.id,
+      rawLabel: label,
+      familyKey,
+      familyLabel: formatFamilyLabel(familyKey),
+      effort,
+    };
+  }
+  return {
+    id: m.id,
+    rawLabel: label,
+    familyKey: label,
+    familyLabel: formatFamilyLabel(label),
+    effort: "",
+  };
+}
+
+function effortSortRank(effort) {
+  const idx = EFFORT_ORDER.indexOf(String(effort || "").toLowerCase());
+  return idx >= 0 ? idx : 100;
+}
+
+function buildModelGroups(models) {
+  const map = new Map();
+  for (const m of models || []) {
+    const entry = parseModelEntry(m);
+    if (!map.has(entry.familyKey)) {
+      map.set(entry.familyKey, {
+        key: entry.familyKey,
+        label: entry.familyLabel,
+        variants: [],
+      });
+    }
+    map.get(entry.familyKey).variants.push(entry);
+  }
+  const groups = [...map.values()];
+  for (const g of groups) {
+    g.variants.sort((a, b) => {
+      const diff = effortSortRank(a.effort) - effortSortRank(b.effort);
+      if (diff !== 0) return diff;
+      return a.effort.localeCompare(b.effort);
+    });
+  }
+  return groups;
+}
+
+function findModelMeta(modelId) {
+  for (const g of groupedModels) {
+    for (const v of g.variants) {
+      if (v.id === modelId) return { group: g, variant: v };
     }
   }
-  els.modelSelect.value = state.model;
+  if (groupedModels.length && groupedModels[0].variants.length) {
+    return { group: groupedModels[0], variant: groupedModels[0].variants[0] };
+  }
+  return null;
+}
+
+function renderModels(state) {
+  const prevKeys = groupedModels.map((g) => g.key).join("|");
+  groupedModels = buildModelGroups(state.models);
+  const newKeys = groupedModels.map((g) => g.key).join("|");
+
+  if (prevKeys !== newKeys || els.modelFamilySelect.options.length !== groupedModels.length) {
+    clearNode(els.modelFamilySelect);
+    for (const g of groupedModels) {
+      const opt = document.createElement("option");
+      opt.value = g.key;
+      opt.textContent = g.label;
+      els.modelFamilySelect.appendChild(opt);
+    }
+  }
+
+  const active = findModelMeta(state.model);
+  if (active) {
+    els.modelFamilySelect.value = active.group.key;
+    const variants = active.group.variants;
+    const hasVariants = variants.length > 1 || (variants.length === 1 && variants[0].effort);
+    if (hasVariants) {
+      els.modelEffortSelect.classList.remove("hidden");
+      clearNode(els.modelEffortSelect);
+      for (const v of variants) {
+        const opt = document.createElement("option");
+        opt.value = v.id;
+        opt.textContent = v.effort || v.rawLabel;
+        els.modelEffortSelect.appendChild(opt);
+      }
+      els.modelEffortSelect.value = active.variant.id;
+      els.modelEffortSelect.disabled = variants.length <= 1;
+    } else {
+      els.modelEffortSelect.classList.add("hidden");
+    }
+  }
+
   els.modeSelect.value = state.mode;
   els.ctxCheckbox.checked = Boolean(state.includeTabContext);
 
-  const selectedModel = state.models.find((m) => m.id === state.model);
-  els.modelBadge.textContent = `${selectedModel ? selectedModel.label : state.model} · ${
-    MODE_LABELS[state.mode] || state.mode
-  }`;
+  const isDefault = state.model === state.defaultModel && state.mode === state.defaultMode;
+  els.setDefaultBtn.textContent = isDefault ? "★" : "☆";
+  els.setDefaultBtn.classList.toggle("is-default", isDefault);
+  els.setDefaultBtn.title = isDefault
+    ? "Modèle et mode par défaut actuels"
+    : "Définir ce modèle et mode comme défaut (synchronisé)";
+
+  const badgeModel = active
+    ? active.variant.effort
+      ? `${active.group.label} · ${active.variant.effort}`
+      : active.group.label
+    : state.model;
+  els.modelBadge.textContent = `${badgeModel} · ${MODE_LABELS[state.mode] || state.mode}`;
 }
 
 function renderHeader(state) {
@@ -457,12 +567,33 @@ els.settingsBtn.addEventListener("click", () => {
   els.settingsBtn.classList.toggle("active", !hidden);
 });
 
-els.modelSelect.addEventListener("change", () => {
-  browser.runtime.sendMessage({ type: "set_prefs", model: els.modelSelect.value });
+els.modelFamilySelect.addEventListener("change", () => {
+  const nextGroup = groupedModels.find((g) => g.key === els.modelFamilySelect.value);
+  if (!nextGroup || !nextGroup.variants.length) return;
+  const currentMeta = currentState ? findModelMeta(currentState.model) : null;
+  const wantedEffort = currentMeta ? currentMeta.variant.effort.toLowerCase() : "medium";
+  const match =
+    nextGroup.variants.find((v) => v.effort.toLowerCase() === wantedEffort) ||
+    nextGroup.variants.find((v) => v.effort.toLowerCase() === "medium") ||
+    nextGroup.variants[0];
+  browser.runtime.sendMessage({ type: "set_model_session", model: match.id });
+});
+
+els.modelEffortSelect.addEventListener("change", () => {
+  browser.runtime.sendMessage({ type: "set_model_session", model: els.modelEffortSelect.value });
+});
+
+els.setDefaultBtn.addEventListener("click", () => {
+  if (!currentState) return;
+  browser.runtime.sendMessage({
+    type: "set_default_model",
+    model: currentState.model,
+    mode: currentState.mode,
+  });
 });
 
 els.modeSelect.addEventListener("change", () => {
-  browser.runtime.sendMessage({ type: "set_prefs", mode: els.modeSelect.value });
+  browser.runtime.sendMessage({ type: "set_model_session", mode: els.modeSelect.value });
 });
 
 els.ctxCheckbox.addEventListener("change", () => {

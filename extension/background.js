@@ -23,6 +23,8 @@ const state = {
   zenStatus: null,
   workspaces: [],
   models: FALLBACK_MODELS.slice(),
+  defaultModel: DEFAULT_MODEL,
+  defaultMode: DEFAULT_MODE,
   model: DEFAULT_MODEL,
   mode: DEFAULT_MODE,
   includeTabContext: true,
@@ -46,6 +48,8 @@ function publicState() {
     zenStatus: state.zenStatus,
     workspaces: state.workspaces,
     models: state.models,
+    defaultModel: state.defaultModel,
+    defaultMode: state.defaultMode,
     model: state.model,
     mode: state.mode,
     includeTabContext: state.includeTabContext,
@@ -63,7 +67,7 @@ function broadcast() {
 }
 
 async function loadPrefs() {
-  const keys = ["model", "mode", "includeTabContext"];
+  const keys = ["defaultModel", "defaultMode", "model", "mode", "includeTabContext"];
   let saved = {};
   try {
     if (browser.storage.sync) {
@@ -78,10 +82,29 @@ async function loadPrefs() {
       }
     }
   } catch (_) {}
-  if (typeof saved.model === "string" && saved.model.trim()) state.model = saved.model;
-  if (typeof saved.mode === "string" && ["auto", "accept-edits", "plan"].includes(saved.mode)) {
-    state.mode = saved.mode;
+
+  const storedDefaultModel =
+    typeof saved.defaultModel === "string" && saved.defaultModel.trim()
+      ? saved.defaultModel
+      : typeof saved.model === "string" && saved.model.trim()
+        ? saved.model
+        : null;
+  if (storedDefaultModel) {
+    state.defaultModel = storedDefaultModel;
+    state.model = storedDefaultModel;
   }
+
+  const storedDefaultMode =
+    typeof saved.defaultMode === "string" && ["auto", "accept-edits", "plan"].includes(saved.defaultMode)
+      ? saved.defaultMode
+      : typeof saved.mode === "string" && ["auto", "accept-edits", "plan"].includes(saved.mode)
+        ? saved.mode
+        : null;
+  if (storedDefaultMode) {
+    state.defaultMode = storedDefaultMode;
+    state.mode = storedDefaultMode;
+  }
+
   if (typeof saved.includeTabContext === "boolean") {
     state.includeTabContext = saved.includeTabContext;
   }
@@ -89,8 +112,8 @@ async function loadPrefs() {
 
 async function savePrefs() {
   const prefs = {
-    model: state.model,
-    mode: state.mode,
+    defaultModel: state.defaultModel,
+    defaultMode: state.defaultMode,
     includeTabContext: state.includeTabContext,
   };
   try {
@@ -107,16 +130,28 @@ if (browser.storage && browser.storage.onChanged) {
   browser.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== "sync") return;
     let updated = false;
-    if (changes.model && typeof changes.model.newValue === "string" && changes.model.newValue.trim()) {
-      state.model = changes.model.newValue;
+    if (
+      changes.defaultModel &&
+      typeof changes.defaultModel.newValue === "string" &&
+      changes.defaultModel.newValue.trim()
+    ) {
+      const prevDefault = state.defaultModel;
+      state.defaultModel = changes.defaultModel.newValue;
+      if (state.model === prevDefault && !state.isRunning) {
+        state.model = state.defaultModel;
+      }
       updated = true;
     }
     if (
-      changes.mode &&
-      typeof changes.mode.newValue === "string" &&
-      ["auto", "accept-edits", "plan"].includes(changes.mode.newValue)
+      changes.defaultMode &&
+      typeof changes.defaultMode.newValue === "string" &&
+      ["auto", "accept-edits", "plan"].includes(changes.defaultMode.newValue)
     ) {
-      state.mode = changes.mode.newValue;
+      const prevDefault = state.defaultMode;
+      state.defaultMode = changes.defaultMode.newValue;
+      if (state.mode === prevDefault && !state.isRunning) {
+        state.mode = state.defaultMode;
+      }
       updated = true;
     }
     if (changes.includeTabContext && typeof changes.includeTabContext.newValue === "boolean") {
@@ -221,8 +256,11 @@ function handleHostMessage(msg) {
     case "models":
       if (Array.isArray(msg.models) && msg.models.length > 0) {
         state.models = msg.models;
+        if (!state.models.some((m) => m.id === state.defaultModel)) {
+          state.defaultModel = msg.defaultModel || state.models[0].id;
+        }
         if (!state.models.some((m) => m.id === state.model)) {
-          state.model = msg.defaultModel || state.models[0].id;
+          state.model = state.defaultModel;
         }
       }
       broadcast();
@@ -441,8 +479,31 @@ browser.runtime.onMessage.addListener((msg) => {
       sendHost({ type: "list_models", id: `models-${Date.now()}` });
       return Promise.resolve({ ok: true });
 
-    case "set_prefs":
+    case "set_model_session":
       if (typeof msg.model === "string" && msg.model.trim()) state.model = msg.model;
+      if (typeof msg.mode === "string" && ["auto", "accept-edits", "plan"].includes(msg.mode)) {
+        state.mode = msg.mode;
+      }
+      broadcast();
+      return Promise.resolve(publicState());
+
+    case "set_default_model":
+      state.defaultModel =
+        typeof msg.model === "string" && msg.model.trim() ? msg.model : state.model;
+      state.defaultMode =
+        typeof msg.mode === "string" && ["auto", "accept-edits", "plan"].includes(msg.mode)
+          ? msg.mode
+          : state.mode;
+      state.model = state.defaultModel;
+      state.mode = state.defaultMode;
+      savePrefs();
+      broadcast();
+      return Promise.resolve(publicState());
+
+    case "set_prefs":
+      if (typeof msg.model === "string" && msg.model.trim()) {
+        state.model = msg.model;
+      }
       if (typeof msg.mode === "string" && ["auto", "accept-edits", "plan"].includes(msg.mode)) {
         state.mode = msg.mode;
       }
@@ -468,6 +529,8 @@ browser.runtime.onMessage.addListener((msg) => {
       }
       state.messages = [];
       state.conversationId = null;
+      state.model = state.defaultModel;
+      state.mode = state.defaultMode;
       state.isRunning = false;
       state.activeRunId = null;
       state.hostError = null;

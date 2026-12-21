@@ -22,16 +22,28 @@
       </header>
 
       <div id="controls-bar" class="controls-bar hidden">
-        <select id="model-select" class="ctrl-select" aria-label="Modèle agy"></select>
-        <select id="mode-select" class="ctrl-select" aria-label="Mode d'exécution">
-          <option value="auto">auto</option>
-          <option value="accept-edits">accept-edits</option>
-          <option value="plan">plan</option>
-        </select>
-        <label class="ctx-toggle" title="Inclure le titre, l'URL et la sélection de l'onglet actif">
-          <input id="ctx-checkbox" type="checkbox" checked />
-          <span>Onglet actif</span>
-        </label>
+        <div class="model-picker">
+          <select id="model-family-select" class="model-select" aria-label="Modèle"></select>
+          <select id="model-effort-select" class="model-select effort" aria-label="Effort"></select>
+          <button
+            id="set-default-btn"
+            class="star-btn"
+            type="button"
+            title="Définir comme modèle par défaut"
+            aria-label="Définir comme modèle par défaut"
+          >☆</button>
+        </div>
+        <div class="controls-meta">
+          <select id="mode-select" class="ctrl-select" aria-label="Mode d'exécution">
+            <option value="auto">auto</option>
+            <option value="accept-edits">accept-edits</option>
+            <option value="plan">plan</option>
+          </select>
+          <label class="ctx-toggle" title="Inclure le titre, l'URL et la sélection de l'onglet actif">
+            <input id="ctx-checkbox" type="checkbox" checked />
+            <span>Onglet actif</span>
+          </label>
+        </div>
       </div>
 
       <div id="ws-strip" class="ws-strip hidden"></div>
