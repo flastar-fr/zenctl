@@ -217,7 +217,18 @@ If a name/substring matches multiple workspaces or folders, `zenctl` returns an 
 - `zenctl snapshot restore <NAME> [--ws <WS>]` — non-destructively reopen missing tabs and folders from a snapshot.
 
 ### MCP Server
-- `zenctl mcp` — run as a stdio Model Context Protocol (MCP) server exposing 17 Zen tools (`zen_status`, `zen_read_tab`, `zen_search_content`, `zen_dedupe_tabs`, `zen_sort_tabs`, `zen_split_tabs`, `zen_snapshot`, etc.).
+- `zenctl mcp` — run as a stdio Model Context Protocol (MCP) server exposing 24 Zen tools (`zen_status`, `zen_read_tab`, `zen_search_content`, `zen_dedupe_tabs`, `zen_sort_tabs`, `zen_split_tabs`, `zen_snapshot`, `zen_audio`, `zen_history`, `zen_reopen`, `zen_screenshot`, `zen_containers`, `zen_compact`, `zen_export_md`, etc.).
+
+### Audio, Media, History, Screenshots, Containers, Compact Mode & Markdown
+- `zenctl audio` — list audible/muted tabs.
+- `zenctl mute [<TAB_ID...>] [--all] [--except <TAB_ID>] [--unmute]` — mute or unmute tabs.
+- `zenctl media <play|pause|stop|toggle> [<TAB_ID>]` — control media playback.
+- `zenctl history [<QUERY>] [--limit 25]` — search browsing history.
+- `zenctl closed [--limit 20]` / `zenctl reopen [--count 1] [--index <N>]` — inspect and reopen recently closed tabs.
+- `zenctl screenshot [<TAB_ID>] --out <PATH> [--scale 1.0]` — capture a PNG screenshot of a loaded tab.
+- `zenctl containers` / `zenctl container-create <NAME> [--color blue] [--icon circle]` — list/create Multi-Account Containers (also pass `--container <NAME|ID>` to `zenctl open`).
+- `zenctl compact [on|off|toggle]` — query or toggle Zen Compact Mode.
+- `zenctl export-md [--ws <WS>] [--folder <FOLDER>] [--out <PATH>]` — export tabs grouped by workspace/folder as Markdown.
 
 ### Privileged JavaScript Escape Hatch
 - `zenctl eval '<JS body>' [--arg <JSON>...]`

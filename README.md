@@ -8,7 +8,9 @@ CLI tool written in Rust to control **Zen Browser** (tabs, workspaces, tab folde
 - **Full workspace visibility**: uses `gZenWorkspaces.allStoredTabs` and persistent tab IDs, so unloaded tabs in inactive workspaces are listed and controllable just like active tabs.
 - **Tab folders & bookmarks**: list, create (including subfolders and custom emoji/URL icons), add/remove tabs, rename, move across workspaces, collapse/expand, unload, delete (with `--keep-tabs`), and export/import with Firefox/Zen bookmarks.
 - **Content reading, split views, dedupe, sort & snapshots**: `read`, `search-content`, `split`/`unsplit`, `essential-add`/`essential-remove`, `dedupe`, `sort`, `ws-create`/`ws-rename`/`ws-reorder`/`ws-delete`, and non-destructive `snapshot save/restore` (plus automatic pre-prompt undo in the extension).
-- **Stdio MCP Server**: `zenctl mcp` exposes 17 Zen tools over JSON-RPC 2.0 (`agy mcp add zenctl -- zenctl mcp`).
+- **Audio, history, screenshots, containers, compact mode & Markdown**: `audio`, `mute`, `media`, `history`, `closed`/`reopen`, `screenshot`, `containers`/`container-create` (`--container` on `open`), `compact`, and `export-md`.
+- **Stdio MCP Server**: `zenctl mcp` exposes 24 Zen tools over JSON-RPC 2.0 (`agy mcp add zenctl -- zenctl mcp`).
+- **Right-click Context Menu**: the extension adds a **Zenctl AI** context menu on pages, selections, and links (summarize page, explain selection, organize into folder, open link in Split View).
 - **AI-friendly**: global `--json` output, deterministic exit codes (`0` ok, `1` error, `2` Marionette unreachable), and full documentation embedded directly in the binary via `zenctl docs`.
 
 ## Quick Start
