@@ -321,6 +321,12 @@ pub enum Command {
         command: FolderCommand,
     },
 
+    /// Save, list, or restore session snapshots (non-destructive undo)
+    Snapshot {
+        #[command(subcommand)]
+        command: SnapshotCommand,
+    },
+
     /// Execute arbitrary async-capable JavaScript in Zen's privileged chrome context
     Eval {
         /// JavaScript body (`win`, `gBrowser`, `gZenWorkspaces`, `gZenFolders`, `Services`, and helpers are in scope)
@@ -462,6 +468,35 @@ pub enum FolderCommand {
         /// Override name for the created Zen folder
         #[arg(long)]
         name: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SnapshotCommand {
+    /// Save a snapshot of all workspaces, folders, and tabs
+    Save {
+        /// Optional snapshot name (defaults to snap-<timestamp>)
+        name: Option<String>,
+    },
+    /// List saved snapshots
+    List,
+    /// Show details of a saved snapshot
+    Show {
+        /// Snapshot name
+        name: String,
+    },
+    /// Restore tabs/folders from a snapshot that are not currently open
+    Restore {
+        /// Snapshot name
+        name: String,
+        /// Restrict restoration to a specific workspace
+        #[arg(long)]
+        ws: Option<String>,
+    },
+    /// Delete a saved snapshot
+    Delete {
+        /// Snapshot name
+        name: String,
     },
 }
 

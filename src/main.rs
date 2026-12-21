@@ -6,8 +6,8 @@ mod native_host;
 mod setup;
 
 use clap::Parser;
-use cli::{Cli, Command, FolderCommand};
-use commands::{bookmarks, eval, folders, status, tabs, workspaces, ConnConfig};
+use cli::{Cli, Command, FolderCommand, SnapshotCommand};
+use commands::{bookmarks, eval, folders, snapshots, status, tabs, workspaces, ConnConfig};
 use marionette::MarionetteError;
 use setup::{launch_zen, print_init_report, run_init, InitOptions};
 use std::process::ExitCode;
@@ -274,6 +274,13 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
                 ws,
                 name,
             } => bookmarks::import_bookmarks(cfg, &bookmark_folder, ws.as_deref(), name.as_deref()),
+        },
+        Command::Snapshot { command } => match command {
+            SnapshotCommand::Save { name } => snapshots::save(cfg, name.as_deref()),
+            SnapshotCommand::List => snapshots::list(cfg),
+            SnapshotCommand::Show { name } => snapshots::show(cfg, &name),
+            SnapshotCommand::Restore { name, ws } => snapshots::restore(cfg, &name, ws.as_deref()),
+            SnapshotCommand::Delete { name } => snapshots::delete(cfg, &name),
         },
         Command::Eval { js, args } => eval::eval(cfg, &js, &args),
         Command::NativeHost => native_host::run_native_host(cfg.host.clone(), cfg.port, cfg.timeout),

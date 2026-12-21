@@ -1,6 +1,7 @@
 pub mod bookmarks;
 pub mod eval;
 pub mod folders;
+pub mod snapshots;
 pub mod status;
 pub mod tabs;
 pub mod workspaces;
