@@ -7,6 +7,7 @@
     "gecko": {
       "id": "zenctl@flastar.dev",
       "strict_min_version": "142.0",
+      "update_url": "https://github.com/flastar-fr/zenctl/releases/latest/download/updates.json",
       "data_collection_permissions": {
         "required": [
           "none"

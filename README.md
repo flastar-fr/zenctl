@@ -99,6 +99,15 @@ The release binary is output to `target/release/zenctl` (or `target/release/zenc
 
 Marionette listens only on `127.0.0.1:2828` (local loopback) by default. Enabling `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1` grants local clients full privileged control over Zen Browser while `--marionette` is active. Run `zenctl init --uninstall` to revert launcher and native-host configuration at any time.
 
-## Releases
+## Releases & Automatic Extension Updates
 
-Pushes to `master` trigger `.github/workflows/release.yml`, which builds binaries for Linux (`zenctl-linux-x64`), Windows (`zenctl-windows-x64.exe`), and macOS (`zenctl-macos-arm64`), packages `zenctl-extension.xpi`, publishes a GitHub Release, and bumps the patch version in `Cargo.toml` / `Cargo.lock`.
+Pushes to `master` trigger `.github/workflows/release.yml`, which builds binaries for Linux (`zenctl-linux-x64`), Windows (`zenctl-windows-x64.exe`), and macOS (`zenctl-macos-arm64`), publishes a GitHub Release, and bumps the patch version in `Cargo.toml`, `Cargo.lock`, and `extension/manifest.json`.
+
+The extension declares a self-hosted `update_url` pointing to `https://github.com/flastar-fr/zenctl/releases/latest/download/updates.json`. To enable automatic **AMO Unlisted signing** and `updates.json` generation in CI:
+
+1. Create API credentials at `https://addons.mozilla.org/developers/addon/api/key/`.
+2. Add them as repository secrets under **Settings → Secrets and variables → Actions**:
+   - `AMO_JWT_ISSUER` (JWT issuer / API key)
+   - `AMO_JWT_SECRET` (JWT secret / API secret)
+
+Without those secrets, CI still succeeds and publishes an unsigned `zenctl-extension.xpi` (with a warning and no `updates.json`). Once signed and installed on each PC, Zen Browser updates the extension automatically on every new release.

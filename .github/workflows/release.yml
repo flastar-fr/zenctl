@@ -52,9 +52,65 @@ jobs:
       - name: Package Zen Extension (.xpi)
         if: matrix.os == 'ubuntu-latest'
         shell: bash
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+          EXT_VERSION: ${{ steps.get_ver.outputs.version }}
+          REPO: ${{ github.repository }}
         run: |
           mkdir -p staging
-          (cd extension && zip -r ../staging/zenctl-extension.xpi .)
+
+          # Ensure extension/manifest.json matches Cargo.toml version
+          python3 -c '
+          import json, os, pathlib
+          p = pathlib.Path("extension/manifest.json")
+          data = json.loads(p.read_text(encoding="utf-8"))
+          data["version"] = os.environ["EXT_VERSION"]
+          p.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          '
+
+          if [ -n "$AMO_JWT_ISSUER" ] && [ -n "$AMO_JWT_SECRET" ]; then
+            npx --yes web-ext sign \
+              --source-dir extension \
+              --artifacts-dir staging/signed \
+              --channel=unlisted \
+              --api-key="$AMO_JWT_ISSUER" \
+              --api-secret="$AMO_JWT_SECRET"
+            SIGNED_XPI=$(ls staging/signed/*.xpi | head -n 1)
+            cp "$SIGNED_XPI" staging/zenctl-extension.xpi
+
+            SHA256=$(sha256sum staging/zenctl-extension.xpi | awk '{print $1}')
+            SHA256="$SHA256" python3 -c '
+          import json, os, pathlib
+          ver = os.environ["EXT_VERSION"]
+          repo = os.environ["REPO"]
+          sha = os.environ["SHA256"]
+          updates = {
+              "addons": {
+                  "zenctl@flastar.dev": {
+                      "updates": [
+                          {
+                              "version": ver,
+                              "update_link": f"https://github.com/{repo}/releases/download/v{ver}/zenctl-extension.xpi",
+                              "update_hash": f"sha256:{sha}",
+                              "applications": {
+                                  "gecko": {
+                                      "strict_min_version": "142.0"
+                                  }
+                              }
+                          }
+                      ]
+                  }
+              }
+          }
+          pathlib.Path("staging/updates.json").write_text(
+              json.dumps(updates, indent=2) + "\n", encoding="utf-8"
+          )
+          '
+          else
+            echo "::warning::AMO_JWT_ISSUER / AMO_JWT_SECRET not set; packaging unsigned zenctl-extension.xpi without updates.json."
+            (cd extension && zip -r ../staging/zenctl-extension.xpi .)
+          fi
 
       - name: Upload Zen Extension Artifact
         if: matrix.os == 'ubuntu-latest'
@@ -62,6 +118,14 @@ jobs:
         with:
           name: zenctl-extension.xpi
           path: staging/zenctl-extension.xpi
+
+      - name: Upload Extension Update Manifest
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: updates.json
+          path: staging/updates.json
+          if-no-files-found: ignore
 
   release-and-bump:
     needs: build
