@@ -1220,8 +1220,36 @@ browser.runtime.onMessage.addListener((msg) => {
   }
 });
 
+function focusPrompt(force = false) {
+  if (!els.promptInput) return;
+  const active = document.activeElement;
+  if (
+    !force &&
+    active &&
+    active !== document.body &&
+    active !== document.documentElement &&
+    ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName)
+  ) {
+    return;
+  }
+  try {
+    els.promptInput.focus({ preventScroll: true });
+  } catch (_) {
+    els.promptInput.focus();
+  }
+}
+
+window.addEventListener("focus", () => focusPrompt());
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) focusPrompt();
+});
+
+focusPrompt(true);
+requestAnimationFrame(() => focusPrompt());
+setTimeout(() => focusPrompt(), 60);
+
 browser.runtime.sendMessage({ type: "get_state" }).then((state) => {
   if (state) render(state);
   browser.runtime.sendMessage({ type: "refresh_status" });
-  els.promptInput.focus();
+  focusPrompt();
 });
