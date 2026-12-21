@@ -402,7 +402,7 @@ fn run_page_frame_script(
         if (!found) throw new Error(`Tab not found: ${{tabId}}`);
         const {{ win, tab }} = found;
         if (tab.hasAttribute("pending")) {{
-          throw new Error(`Tab ${{tabId}} is unloaded (pending). Run \`zenctl activate ${{tabId}}\` first.`);
+          throw new Error(`Tab ${{tabId}} is unloaded (pending). Run \`zenctl reload ${{tabId}}\` first to load it in the background.`);
         }}
         const url = tab.linkedBrowser?.currentURI?.spec || "";
         if (!/^https?:\/\//i.test(url)) {{
@@ -411,9 +411,13 @@ fn run_page_frame_script(
         const mm = tab.linkedBrowser?.messageManager;
         if (!mm) throw new Error(`Tab ${{tabId}} has no messageManager.`);
 
+        const prevSelectedTab = win.gBrowser.selectedTab;
+        const isBackground = Boolean(prevSelectedTab && prevSelectedTab !== tab);
+
         const msgId = "zenctl-page-" + Date.now() + "-" + Math.random();
         const wrapped = "(async () => {{\n"
           + "const __msgId = " + JSON.stringify(msgId) + ";\n"
+          + "const __isBackground = " + (isBackground ? "true" : "false") + ";\n"
           + "try {{\n"
           + frameBody + "\n"
           + "}} catch (err) {{\n"
@@ -441,6 +445,9 @@ fn run_page_frame_script(
           }}
         }});
 
+        if (isBackground && prevSelectedTab && !prevSelectedTab.closing && win.gBrowser.selectedTab !== prevSelectedTab) {{
+          win.gBrowser.selectedTab = prevSelectedTab;
+        }}
         if (result && typeof result.__zenctlError === "string") {{
           return {{ __zenctlError: result.__zenctlError }};
         }}
@@ -555,7 +562,13 @@ pub fn click(cfg: &ConnConfig, tab_id: &str, target: &str) -> Result<()> {
           try {{ el.scrollIntoView(true); }} catch (_) {{}}
         }}
         try {{
-          if (typeof el.focus === "function") el.focus({{ preventScroll: true }});
+          if (!__isBackground) {{
+            if (typeof el.focus === "function") el.focus({{ preventScroll: true }});
+          }} else {{
+            const fWin = el.ownerDocument?.defaultView || content;
+            el.dispatchEvent(new fWin.FocusEvent("focus", {{ bubbles: false, composed: true }}));
+            el.dispatchEvent(new fWin.FocusEvent("focusin", {{ bubbles: true, composed: true }}));
+          }}
         }} catch (_) {{}}
 
         const elWin = el.ownerDocument?.defaultView || content;
@@ -616,7 +629,13 @@ pub fn type_text(
           el.scrollIntoView({{ block: "center", inline: "center", behavior: "instant" }});
         }} catch (_) {{}}
         try {{
-          if (typeof el.focus === "function") el.focus({{ preventScroll: true }});
+          if (!__isBackground) {{
+            if (typeof el.focus === "function") el.focus({{ preventScroll: true }});
+          }} else {{
+            const fWin = el.ownerDocument?.defaultView || content;
+            el.dispatchEvent(new fWin.FocusEvent("focus", {{ bubbles: false, composed: true }}));
+            el.dispatchEvent(new fWin.FocusEvent("focusin", {{ bubbles: true, composed: true }}));
+          }}
         }} catch (_) {{}}
 
         const elWin = el.ownerDocument?.defaultView || content;

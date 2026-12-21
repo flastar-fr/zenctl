@@ -429,7 +429,7 @@ pub fn read(cfg: &ConnConfig, tab_id: &str, max_chars: usize) -> Result<()> {
         if (!found) throw new Error(`Tab not found: ${tabId}`);
         const { win, tab } = found;
         if (tab.hasAttribute("pending")) {
-          throw new Error(`Tab ${tabId} is unloaded (pending). Run \`zenctl activate ${tabId}\` or \`zenctl reload ${tabId}\` first.`);
+          throw new Error(`Tab ${tabId} is unloaded (pending). Run \`zenctl reload ${tabId}\` to load it in the background (or \`zenctl activate ${tabId}\`).`);
         }
         const mm = tab.linkedBrowser?.messageManager;
         if (!mm) throw new Error(`Tab ${tabId} has no messageManager.`);
