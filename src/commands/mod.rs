@@ -1,3 +1,4 @@
+pub mod bookmarks;
 pub mod eval;
 pub mod folders;
 pub mod status;

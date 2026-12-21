@@ -7,7 +7,7 @@ mod setup;
 
 use clap::Parser;
 use cli::{Cli, Command, FolderCommand};
-use commands::{eval, folders, status, tabs, workspaces, ConnConfig};
+use commands::{bookmarks, eval, folders, status, tabs, workspaces, ConnConfig};
 use marionette::MarionetteError;
 use setup::{launch_zen, print_init_report, run_init, InitOptions};
 use std::process::ExitCode;
@@ -144,6 +144,21 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
         Command::UnloadWs { workspace, other } => {
             workspaces::unload(cfg, workspace.as_deref(), other)
         }
+        Command::WsCreate {
+            name,
+            icon,
+            container,
+            bg,
+        } => workspaces::create(cfg, &name, icon.as_deref(), container, bg),
+        Command::WsRename {
+            workspace,
+            new_name,
+        } => workspaces::rename(cfg, &workspace, &new_name),
+        Command::WsReorder {
+            workspace,
+            position,
+        } => workspaces::reorder(cfg, &workspace, position),
+        Command::WsDelete { workspace } => workspaces::delete(cfg, &workspace),
         Command::Tabs {
             ws,
             folder,
@@ -250,6 +265,15 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
             FolderCommand::Delete { folder, keep_tabs } => {
                 folders::delete(cfg, &folder, keep_tabs)
             }
+            FolderCommand::ExportBookmarks {
+                folder,
+                parent_title,
+            } => bookmarks::export_bookmarks(cfg, &folder, parent_title.as_deref()),
+            FolderCommand::ImportBookmarks {
+                bookmark_folder,
+                ws,
+                name,
+            } => bookmarks::import_bookmarks(cfg, &bookmark_folder, ws.as_deref(), name.as_deref()),
         },
         Command::Eval { js, args } => eval::eval(cfg, &js, &args),
         Command::NativeHost => native_host::run_native_host(cfg.host.clone(), cfg.port, cfg.timeout),

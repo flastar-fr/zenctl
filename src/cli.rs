@@ -88,6 +88,43 @@ pub enum Command {
         other: bool,
     },
 
+    /// Create a new Zen workspace
+    WsCreate {
+        /// Workspace name
+        name: String,
+        /// Optional emoji or icon string
+        #[arg(long)]
+        icon: Option<String>,
+        /// Optional container tab ID (userContextId)
+        #[arg(long, default_value_t = 0)]
+        container: u32,
+        /// Create without switching to the new workspace
+        #[arg(long)]
+        bg: bool,
+    },
+
+    /// Rename a Zen workspace
+    WsRename {
+        /// Workspace UUID, name, or unique substring
+        workspace: String,
+        /// New workspace name
+        new_name: String,
+    },
+
+    /// Reorder a Zen workspace to a 0-based index
+    WsReorder {
+        /// Workspace UUID, name, or unique substring
+        workspace: String,
+        /// 0-based target index
+        position: usize,
+    },
+
+    /// Delete a Zen workspace
+    WsDelete {
+        /// Workspace UUID, name, or unique substring
+        workspace: String,
+    },
+
     /// List tabs across all workspaces (including unloaded inactive-workspace tabs)
     Tabs {
         /// Filter to a specific workspace
@@ -404,6 +441,27 @@ pub enum FolderCommand {
         /// Unpack tabs out of the folder instead of closing them
         #[arg(long)]
         keep_tabs: bool,
+    },
+
+    /// Export a Zen folder's tabs as a Firefox/Zen bookmark folder
+    ExportBookmarks {
+        /// Folder (ID, name, or unique substring)
+        folder: String,
+        /// Optional parent bookmark folder title (defaults to Other Bookmarks)
+        #[arg(long)]
+        parent_title: Option<String>,
+    },
+
+    /// Import a bookmark folder into a new Zen tab folder
+    ImportBookmarks {
+        /// Bookmark folder title (exact or unique substring)
+        bookmark_folder: String,
+        /// Target workspace (defaults to active workspace)
+        #[arg(long)]
+        ws: Option<String>,
+        /// Override name for the created Zen folder
+        #[arg(long)]
+        name: Option<String>,
     },
 }
 
