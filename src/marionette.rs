@@ -38,6 +38,9 @@ impl From<io::Error> for MarionetteError {
 
 pub type Result<T> = std::result::Result<T, MarionetteError>;
 
+/// Maximum Marionette frame payload size (32 MiB) to prevent OOM on malformed/hostile frames.
+const MAX_MARIONETTE_FRAME_BYTES: usize = 32 * 1024 * 1024;
+
 /// Encode a JSON value into a Marionette v3 length-prefixed frame: `<byte_len>:<utf8_json>`.
 pub fn encode_frame(value: &Value) -> Result<Vec<u8>> {
     let payload = serde_json::to_vec(value)
@@ -87,6 +90,11 @@ pub fn decode_frame<R: Read>(reader: &mut R) -> Result<Value> {
     let len: usize = len_str
         .parse()
         .map_err(|e| MarionetteError::Protocol(format!("invalid length integer '{len_str}': {e}")))?;
+    if len > MAX_MARIONETTE_FRAME_BYTES {
+        return Err(MarionetteError::Protocol(format!(
+            "frame size {len} exceeds maximum allowed {MAX_MARIONETTE_FRAME_BYTES} bytes"
+        )));
+    }
 
     let mut payload = vec![0u8; len];
     reader.read_exact(&mut payload).map_err(|e| {
@@ -370,6 +378,16 @@ mod tests {
         let mut empty_len = Cursor::new(b":{}".to_vec());
         assert!(matches!(
             decode_frame(&mut empty_len).unwrap_err(),
+            MarionetteError::Protocol(_)
+        ));
+    }
+
+    #[test]
+    fn reject_oversized_frame() {
+        let oversized = format!("{}:{{}}", MAX_MARIONETTE_FRAME_BYTES + 1);
+        let mut cursor = Cursor::new(oversized.into_bytes());
+        assert!(matches!(
+            decode_frame(&mut cursor).unwrap_err(),
             MarionetteError::Protocol(_)
         ));
     }

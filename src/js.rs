@@ -309,6 +309,28 @@ pub fn icon_to_href(icon: &str) -> String {
     format!("data:image/svg+xml;charset=utf-8,{}", percent_encode(&svg))
 }
 
+/// Validate that a URL is safe to open as a browser tab (`http://`, `https://`,
+/// `about:blank`, or `about:newtab` only). Rejects privileged schemes such as
+/// `file://`, `chrome://`, `javascript:`, `data:`, and `about:config`.
+pub fn validate_open_url(url: &str) -> anyhow::Result<()> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("Refusing to open empty URL");
+    }
+    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        anyhow::bail!("Refusing to open URL containing control characters");
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower == "about:blank"
+        || lower == "about:newtab"
+    {
+        return Ok(());
+    }
+    anyhow::bail!("Refusing to open disallowed URL scheme: '{trimmed}'")
+}
+
 fn percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len() * 2);
     for &b in input.as_bytes() {
@@ -367,5 +389,26 @@ mod tests {
         let href = icon_to_href("<&>");
         assert!(href.starts_with("data:image/svg+xml;charset=utf-8,"));
         assert!(href.contains("%26lt%3B%26amp%3B%26gt%3B"));
+    }
+
+    #[test]
+    fn validate_open_url_allows_safe_and_rejects_privileged() {
+        assert!(validate_open_url("https://example.com/path?a=1").is_ok());
+        assert!(validate_open_url("http://localhost:8080").is_ok());
+        assert!(validate_open_url("about:blank").is_ok());
+        assert!(validate_open_url("about:newtab").is_ok());
+
+        for bad in [
+            "",
+            "   ",
+            "file:///etc/passwd",
+            "chrome://browser/content/browser.xhtml",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "about:config",
+            "https://example.com/\nfoo",
+        ] {
+            assert!(validate_open_url(bad).is_err(), "expected error for {bad:?}");
+        }
     }
 }

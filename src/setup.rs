@@ -915,7 +915,8 @@ fn platform_init(opts: InitOptions, host: &str, port: u16, reachable: bool) -> R
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "/Applications/Zen Browser.app/Contents/MacOS/zen".to_string());
     let wrapper_content = format!(
-        "#!/bin/sh\nexport MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1\nexec \"{bin_str}\" --marionette \"$@\"\n"
+        "#!/bin/sh\nexport MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1\nexec {} --marionette \"$@\"\n",
+        posix_single_quote(&bin_str)
     );
 
     if opts.dry_run {
@@ -1010,6 +1011,11 @@ fn platform_native_host(opts: InitOptions) -> Result<(bool, Option<PathBuf>, usi
     unix_native_host(opts, macos_native_host_paths()?)
 }
 
+#[cfg(any(unix, test))]
+fn posix_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
 #[cfg(unix)]
 fn unix_native_host(
     opts: InitOptions,
@@ -1020,7 +1026,8 @@ fn unix_native_host(
     let exe_path = std::env::current_exe()
         .and_then(|p| std::fs::canonicalize(p))
         .unwrap_or_else(|_| PathBuf::from("zenctl"));
-    let wrapper_content = format!("#!/bin/sh\nexec \"{}\" native-host\n", exe_path.display());
+    let exe_quoted = posix_single_quote(&exe_path.display().to_string());
+    let wrapper_content = format!("#!/bin/sh\nexec {exe_quoted} native-host\n");
     let manifest_json = serde_json::to_string_pretty(&build_native_host_manifest(&wrapper))? + "\n";
 
     if opts.check {
@@ -1649,5 +1656,17 @@ StartWithLastProfile=1
             remove_managed_block(&removed, CSS_START_MARKER, CSS_END_MARKER);
         assert!(!changed5);
         assert_eq!(removed_again, removed);
+    }
+
+    #[test]
+    fn posix_single_quote_escapes_quotes_and_metacharacters() {
+        assert_eq!(
+            posix_single_quote("/home/user/bin/zenctl"),
+            "'/home/user/bin/zenctl'"
+        );
+        assert_eq!(
+            posix_single_quote("/tmp/a'b$(id)`whoami`/zenctl"),
+            "'/tmp/a'\\''b$(id)`whoami`/zenctl'"
+        );
     }
 }

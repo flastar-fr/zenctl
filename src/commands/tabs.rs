@@ -84,6 +84,9 @@ pub fn open(
     bg: bool,
     pin: bool,
 ) -> Result<()> {
+    for url in urls {
+        crate::js::validate_open_url(url)?;
+    }
     let data = cfg.run_js(
         r#"
         const [urls, wsQuery, folderQuery, containerQuery, bg, pin] = arguments;
@@ -532,7 +535,7 @@ pub fn search_content(
                 const idx = text.toLowerCase().indexOf(${JSON.stringify(qLower)});
                 if (idx >= 0) {
                   const start = Math.max(0, idx - 60);
-                  const end = Math.min(text.length, idx + ${qLower.len()} + 100);
+                  const end = Math.min(text.length, idx + ${qLower.length} + 100);
                   sendAsyncMessage(${JSON.stringify(msgId)}, {
                     matched: true,
                     snippet: text.slice(start, end).replace(/\\s+/g, " ").trim(),

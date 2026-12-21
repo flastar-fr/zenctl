@@ -94,9 +94,20 @@ pub fn save_snapshot_internal(cfg: &ConnConfig, name: Option<&str>) -> Result<Va
 
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
     }
     std::fs::write(&path, serde_json::to_string_pretty(&doc)? + "\n")
         .with_context(|| format!("failed to write snapshot {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("failed to set permissions on {}", path.display()))?;
+    }
 
     let tab_count = doc["tabs"].as_array().map(Vec::len).unwrap_or(0);
     let folder_count = doc["folders"].as_array().map(Vec::len).unwrap_or(0);
@@ -216,7 +227,8 @@ pub fn plan_missing_tabs<'a>(
     let mut to_restore = Vec::new();
     for t in snapshot_tabs {
         let url = t.get("url").and_then(Value::as_str).unwrap_or("");
-        if url.is_empty() || url == "about:blank" {
+        let lower = url.to_ascii_lowercase();
+        if !lower.starts_with("http://") && !lower.starts_with("https://") {
             continue;
         }
         let ws_name = t.get("workspaceName").and_then(Value::as_str).unwrap_or("");
@@ -382,5 +394,18 @@ mod tests {
         let only_space = plan_missing_tabs(&snap, &current, Some("Space"));
         assert_eq!(only_space.len(), 1);
         assert_eq!(only_space[0]["url"], "https://b.com");
+    }
+
+    #[test]
+    fn plans_skip_privileged_schemes() {
+        let snap = vec![
+            json!({"workspaceName": "Space", "url": "file:///etc/passwd"}),
+            json!({"workspaceName": "Space", "url": "chrome://browser/content/browser.xhtml"}),
+            json!({"workspaceName": "Space", "url": "javascript:alert(1)"}),
+            json!({"workspaceName": "Space", "url": "https://safe.example/"}),
+        ];
+        let missing = plan_missing_tabs(&snap, &[], None);
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0]["url"], "https://safe.example/");
     }
 }
