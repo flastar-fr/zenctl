@@ -204,8 +204,10 @@ jobs:
               ln for ln in p.read_text(encoding="utf-8").splitlines()
               if ln.strip() and not ln.strip().endswith((" zenctl-extension.xpi", " updates.json", "*zenctl-extension.xpi", "*updates.json"))
           ]
-          lines.append(f"{os.environ[\"SHA256\"]}  zenctl-extension.xpi")
-          lines.append(f"{os.environ[\"UPDATES_SHA\"]}  updates.json")
+          sha = os.environ["SHA256"]
+          updates_sha = os.environ["UPDATES_SHA"]
+          lines.append(f"{sha}  zenctl-extension.xpi")
+          lines.append(f"{updates_sha}  updates.json")
           p.write_text("\n".join(lines) + "\n", encoding="utf-8")
           '
             gh release upload "$TAG" staging/SHA256SUMS --clobber --repo "$REPO"
