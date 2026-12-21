@@ -23,7 +23,8 @@
     "nativeMessaging",
     "activeTab",
     "tabs",
-    "storage"
+    "storage",
+    "contextMenus"
   ],
   "background": {
     "scripts": [

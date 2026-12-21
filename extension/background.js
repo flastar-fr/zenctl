@@ -728,6 +728,79 @@ browser.runtime.onMessage.addListener((msg) => {
   }
 });
 
+function setupContextMenus() {
+  if (!browser.contextMenus) return;
+  try {
+    browser.contextMenus.removeAll().then(() => {
+      browser.contextMenus.create({
+        id: "zenctl-root",
+        title: "Zenctl AI",
+        contexts: ["page", "selection", "link"],
+      });
+      browser.contextMenus.create({
+        id: "zenctl-summarize-page",
+        parentId: "zenctl-root",
+        title: "Résumer cette page",
+        contexts: ["page"],
+      });
+      browser.contextMenus.create({
+        id: "zenctl-explain-selection",
+        parentId: "zenctl-root",
+        title: "Expliquer la sélection",
+        contexts: ["selection"],
+      });
+      browser.contextMenus.create({
+        id: "zenctl-organize-tab",
+        parentId: "zenctl-root",
+        title: "Ranger cet onglet dans un dossier",
+        contexts: ["page"],
+      });
+      browser.contextMenus.create({
+        id: "zenctl-split-link",
+        parentId: "zenctl-root",
+        title: "Ouvrir ce lien en Split View",
+        contexts: ["link"],
+      });
+    });
+  } catch (_) {}
+}
+
+if (browser.contextMenus && browser.contextMenus.onClicked) {
+  browser.contextMenus.onClicked.addListener((info, tab) => {
+    if (browser.sidebarAction && browser.sidebarAction.open) {
+      browser.sidebarAction.open().catch(() => {});
+    }
+    const tabTitle = (tab && tab.title) || "";
+    const tabUrl = (tab && tab.url) || info.pageUrl || "";
+    let prompt = null;
+    switch (info.menuItemId) {
+      case "zenctl-summarize-page":
+        prompt = `Lis le contenu de l'onglet actif (${tabTitle} <${tabUrl}>) avec zenctl read et fais-m'en un résumé clair.`;
+        break;
+      case "zenctl-explain-selection":
+        prompt = `Explique clairement ce passage sélectionné sur ${tabTitle} <${tabUrl}> :\n\n"${String(info.selectionText || "").slice(0, 2000)}"`;
+        break;
+      case "zenctl-organize-tab":
+        prompt = `Propose et range l'onglet actif (${tabTitle} <${tabUrl}>) dans un dossier adapté (existant ou nouveau).`;
+        break;
+      case "zenctl-split-link":
+        if (info.linkUrl) {
+          prompt = `Ouvre le lien ${info.linkUrl} dans un nouvel onglet puis affiche-le en Split View côte à côte avec l'onglet actif.`;
+        }
+        break;
+      default:
+        break;
+    }
+    if (prompt) {
+      setTimeout(() => {
+        handleSendPrompt(prompt);
+      }, 80);
+    }
+  });
+}
+
+setupContextMenus();
+
 loadPrefs().then(() => {
   ensurePort();
 });
