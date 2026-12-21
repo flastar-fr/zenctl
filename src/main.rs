@@ -8,7 +8,9 @@ mod setup;
 
 use clap::Parser;
 use cli::{Cli, Command, FolderCommand, SnapshotCommand};
-use commands::{bookmarks, eval, folders, snapshots, status, tabs, workspaces, ConnConfig};
+use commands::{
+    bookmarks, eval, folders, media_history, snapshots, status, tabs, workspaces, ConnConfig,
+};
 use marionette::MarionetteError;
 use setup::{launch_zen, print_init_report, run_init, InitOptions};
 use std::process::ExitCode;
@@ -228,6 +230,19 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
             tab_ids,
             keep_pinned,
         } => tabs::essential_remove(cfg, &tab_ids, keep_pinned),
+        Command::Audio => media_history::audio(cfg),
+        Command::Mute {
+            tab_ids,
+            all,
+            except,
+            unmute,
+        } => media_history::mute(cfg, &tab_ids, all, except.as_deref(), unmute),
+        Command::Media { action, tab_id } => {
+            media_history::media(cfg, &action, tab_id.as_deref())
+        }
+        Command::History { query, limit } => media_history::history(cfg, query.as_deref(), limit),
+        Command::Closed { limit } => media_history::closed(cfg, limit),
+        Command::Reopen { count, index } => media_history::reopen(cfg, count, index),
         Command::Folders { ws } => folders::list(cfg, ws.as_deref()),
         Command::Folder { command } => match command {
             FolderCommand::List { ws } => folders::list(cfg, ws.as_deref()),

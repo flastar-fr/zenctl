@@ -308,6 +308,59 @@ pub enum Command {
         keep_pinned: bool,
     },
 
+    /// List tabs currently playing audio or muted
+    Audio,
+
+    /// Mute or unmute tabs
+    Mute {
+        /// Tab IDs (optional when --all is used)
+        tab_ids: Vec<String>,
+        /// Target all audible tabs (or all muted tabs when --unmute is passed)
+        #[arg(long)]
+        all: bool,
+        /// Exclude a tab ID when using --all
+        #[arg(long)]
+        except: Option<String>,
+        /// Unmute instead of muting
+        #[arg(long)]
+        unmute: bool,
+    },
+
+    /// Control media playback on a tab or active media tabs (play|pause|stop|toggle)
+    Media {
+        /// Playback action
+        #[arg(value_parser = ["play", "pause", "stop", "toggle"])]
+        action: String,
+        /// Optional tab ID (defaults to active media tabs)
+        tab_id: Option<String>,
+    },
+
+    /// Search browsing history
+    History {
+        /// Optional substring filter on URL or title
+        query: Option<String>,
+        /// Maximum number of entries to return
+        #[arg(long, default_value_t = 25)]
+        limit: usize,
+    },
+
+    /// List recently closed tabs
+    Closed {
+        /// Maximum number of closed tabs to show
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+
+    /// Reopen recently closed tabs
+    Reopen {
+        /// Number of most recently closed tabs to reopen
+        #[arg(long, default_value_t = 1)]
+        count: usize,
+        /// Specific 0-based index from `zenctl closed`
+        #[arg(long)]
+        index: Option<usize>,
+    },
+
     /// List all Zen tab folders (shortcut for `zenctl folder list`)
     Folders {
         /// Filter to a specific workspace
