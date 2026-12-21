@@ -1228,10 +1228,14 @@ function focusPrompt(force = false) {
     active &&
     active !== document.body &&
     active !== document.documentElement &&
+    active !== els.promptInput &&
     ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName)
   ) {
     return;
   }
+  try {
+    window.focus();
+  } catch (_) {}
   try {
     els.promptInput.focus({ preventScroll: true });
   } catch (_) {
@@ -1239,14 +1243,17 @@ function focusPrompt(force = false) {
   }
 }
 
-window.addEventListener("focus", () => focusPrompt());
+window.addEventListener("focus", () => focusPrompt(true));
+window.addEventListener("pageshow", () => focusPrompt(true));
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) focusPrompt();
+  if (!document.hidden) focusPrompt(true);
 });
 
 focusPrompt(true);
 requestAnimationFrame(() => focusPrompt());
-setTimeout(() => focusPrompt(), 60);
+setTimeout(() => focusPrompt(), 80);
+setTimeout(() => focusPrompt(), 200);
+setTimeout(() => focusPrompt(), 350);
 
 browser.runtime.sendMessage({ type: "get_state" }).then((state) => {
   if (state) render(state);
