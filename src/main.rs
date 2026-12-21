@@ -2,6 +2,7 @@ mod cli;
 mod commands;
 mod js;
 mod marionette;
+mod mcp;
 mod native_host;
 mod setup;
 
@@ -284,5 +285,6 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
         },
         Command::Eval { js, args } => eval::eval(cfg, &js, &args),
         Command::NativeHost => native_host::run_native_host(cfg.host.clone(), cfg.port, cfg.timeout),
+        Command::Mcp => mcp::run_mcp_server(cfg),
     }
 }

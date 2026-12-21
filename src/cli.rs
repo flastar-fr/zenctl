@@ -338,6 +338,9 @@ pub enum Command {
 
     /// Run as a WebExtensions Native Messaging host (invoked automatically by Zen Browser)
     NativeHost,
+
+    /// Run as a stdio MCP (Model Context Protocol) server exposing Zen tools
+    Mcp,
 }
 
 #[derive(Debug, Subcommand)]
