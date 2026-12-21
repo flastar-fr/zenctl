@@ -13,32 +13,44 @@ pub const DEFAULT_MODE: &str = "auto";
 const MAX_NATIVE_MSG_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TOOL_OUTPUT_BYTES: usize = 16 * 1024;
 
-const SYSTEM_PROMPT_PREFIX: &str = r#"You are Zenctl AI, an assistant embedded directly inside Zen Browser.
-You control the user's Zen Browser instance using the `zenctl` CLI via your `run_command` tool.
-Always prefer `zenctl --json ...` when inspecting state, and reply concisely in the user's language (French if the user writes in French).
+const MAX_PROMPT_SNAPSHOT_BYTES: usize = 32 * 1024;
+
+fn zenctl_exe_path() -> String {
+    std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "zenctl".to_string())
+}
+
+fn build_system_prompt(bin_path: &str) -> String {
+    format!(
+        r#"You are Zenctl AI, an assistant embedded directly inside Zen Browser.
+You control the user's Zen Browser instance using the exact binary path below via your `run_command` tool:
+  "{bin_path}"
+
+IMPORTANT execution rules:
+1. Always invoke `"{bin_path}" ...` by its exact path (never waste turns searching PATH or inspecting wrapper scripts).
+2. A fresh live snapshot of all current workspaces, folders, and tabs is already included below — use those exact IDs directly instead of re-listing tabs or writing Python scripts, unless you need updated state after making changes.
+3. Execute the user's request directly in as few commands as possible (you can pass many tab IDs to a single `"{bin_path}" close <id1> <id2> ...` or `move` or `folder` call).
+4. Only use `--dry-run` when the user asks to preview/check before closing; when the user explicitly asks to close tabs, close them directly.
+5. Always end with a concise confirmation message in the user's language (French if the user writes in French) summarizing what was done.
 
 Quick reference:
-- `zenctl --json status`
-- `zenctl --json workspaces`
-- `zenctl --json tabs [--ws WS] [--folder FOLDER] [--pinned] [--unloaded] [--active] [--search TEXT]`
-- `zenctl --json folders [--ws WS]`
-- `zenctl switch-ws <WS>` | `zenctl unload-ws <WS | --other>`
-- `zenctl open <URL...> [--ws WS] [--folder FOLDER] [--bg] [--pin]`
-- `zenctl close [<TAB_ID...> | --match TEXT] [--ws WS] [--folder FOLDER] [--dry-run]`
-- `zenctl activate <TAB_ID>` | `zenctl move <TAB_ID...> --to <WS>`
-- `zenctl pin <TAB_ID...> | unpin <TAB_ID...> | reload <TAB_ID...> [--bypass-cache] | unload <TAB_ID...>`
-- `zenctl folder create <NAME> [TAB_ID...] [--ws WS] [--parent FOLDER] [--icon EMOJI|URL] [--collapsed]`
-- `zenctl folder add <FOLDER> <TAB_ID...>` | `zenctl folder remove <TAB_ID...> [--unpin]`
-- `zenctl folder rename <FOLDER> <NEW_NAME>` | `zenctl folder icon <FOLDER> [<EMOJI|URL> | --clear]`
-- `zenctl folder move <FOLDER> --to <WS>`
-- `zenctl folder collapse [<FOLDER> | --all]` | `zenctl folder expand [<FOLDER> | --all]`
-- `zenctl folder unload <FOLDER>` | `zenctl folder delete <FOLDER> [--keep-tabs]`
-- `zenctl eval '<JS body returning JSON>' [--arg <JSON>...]` (privileged chrome JS)
+- `"{bin_path}" --json status | workspaces | folders [--ws WS] | tabs [--ws WS] [--folder FOLDER] [--search TEXT]`
+- `"{bin_path}" switch-ws <WS>` | `"{bin_path}" unload-ws <WS | --other>`
+- `"{bin_path}" open <URL...> [--ws WS] [--folder FOLDER] [--bg] [--pin]`
+- `"{bin_path}" close [<TAB_ID...> | --match TEXT] [--ws WS] [--folder FOLDER] [--dry-run]`
+- `"{bin_path}" activate <TAB_ID>` | `"{bin_path}" move <TAB_ID...> --to <WS>`
+- `"{bin_path}" pin <TAB_ID...> | unpin <TAB_ID...> | reload <TAB_ID...> | unload <TAB_ID...>`
+- `"{bin_path}" folder create <NAME> [TAB_ID...] [--ws WS] [--parent FOLDER] [--icon EMOJI|URL] [--collapsed]`
+- `"{bin_path}" folder add <FOLDER> <TAB_ID...>` | `"{bin_path}" folder remove <TAB_ID...> [--unpin]`
+- `"{bin_path}" folder rename <FOLDER> <NEW_NAME>` | `"{bin_path}" folder icon <FOLDER> [<EMOJI|URL> | --clear]`
+- `"{bin_path}" folder move <FOLDER> --to <WS>` | `collapse/expand [<FOLDER> | --all]` | `unload <FOLDER>` | `delete <FOLDER> [--keep-tabs]`
+- `"{bin_path}" eval '<JS body returning JSON>' [--arg <JSON>...]` (privileged chrome JS)
 
-Safety rules:
-- Use `zenctl close --dry-run` before bulk closures unless the user explicitly listed exact tabs.
-- Remember `zenctl folder delete <FOLDER>` closes tabs inside unless `--keep-tabs` is passed.
-- Do not modify files outside what the user asked."#;
+Safety reminder: `folder delete <FOLDER>` closes its tabs unless `--keep-tabs` is passed."#
+    )
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ModelOption {
@@ -308,6 +320,109 @@ fn fetch_zen_snapshot(host: &str, port: u16, timeout: u64) -> Option<Value> {
     client.exec_chrome_js(&script, &[]).ok()
 }
 
+fn fetch_compact_prompt_snapshot(host: &str, port: u16, timeout: u64) -> Option<String> {
+    let mut client = MarionetteClient::connect(host, port, timeout).ok()?;
+    let script = format!(
+        r#"{JS_HELPERS}
+        const win = getMainWindow();
+        const activeWsId = win.gZenWorkspaces?.activeWorkspace || null;
+        const workspaces = getWorkspaces(win).map(w => ({{
+          active: w.uuid === activeWsId,
+          name: w.name || w.uuid,
+          uuid: w.uuid,
+        }}));
+        const wins = getBrowserWindows();
+        const folders = [];
+        for (let i = 0; i < wins.length; i++) {{
+          const wsMap = makeWsNameMap(wins[i]);
+          for (const f of getWindowFolders(wins[i])) {{
+            folders.push(serializeFolder(f, i, wsMap));
+          }}
+        }}
+        const tabs = listAllTabs();
+        return {{ workspaces, folders, tabs }};
+        "#
+    );
+    let data = client.exec_chrome_js(&script, &[]).ok()?;
+
+    let mut lines = Vec::new();
+    lines.push("Live Zen Browser snapshot:".to_string());
+
+    if let Some(wss) = data.get("workspaces").and_then(Value::as_array) {
+        let ws_str: Vec<String> = wss
+            .iter()
+            .map(|w| {
+                let name = w.get("name").and_then(Value::as_str).unwrap_or("?");
+                let mark = if w.get("active").and_then(Value::as_bool).unwrap_or(false) {
+                    "* "
+                } else {
+                    ""
+                };
+                format!("{mark}{name}")
+            })
+            .collect();
+        lines.push(format!("Workspaces: {}", ws_str.join(", ")));
+    }
+
+    if let Some(folders) = data.get("folders").and_then(Value::as_array) {
+        if !folders.is_empty() {
+            let f_str: Vec<String> = folders
+                .iter()
+                .map(|f| {
+                    let id = f.get("id").and_then(Value::as_str).unwrap_or("");
+                    let name = f.get("name").and_then(Value::as_str).unwrap_or("");
+                    let ws = f.get("workspaceName").and_then(Value::as_str).unwrap_or("-");
+                    let count = f.get("totalTabCount").and_then(Value::as_u64).unwrap_or(0);
+                    format!("{name} (id={id}, ws={ws}, tabs={count})")
+                })
+                .collect();
+            lines.push(format!("Folders: {}", f_str.join("; ")));
+        }
+    }
+
+    if let Some(tabs) = data.get("tabs").and_then(Value::as_array) {
+        lines.push(format!("Tabs ({} total): id | ws | folder | flags | title | url", tabs.len()));
+        for t in tabs.iter().take(250) {
+            let id = t.get("id").and_then(Value::as_str).unwrap_or("");
+            let ws = t.get("workspaceName").and_then(Value::as_str).unwrap_or("-");
+            let folder = t.get("folderName").and_then(Value::as_str).unwrap_or("-");
+            let mut flags = String::new();
+            if t.get("active").and_then(Value::as_bool).unwrap_or(false) {
+                flags.push('*');
+            }
+            if t.get("pinned").and_then(Value::as_bool).unwrap_or(false) {
+                flags.push('P');
+            }
+            if t.get("essential").and_then(Value::as_bool).unwrap_or(false) {
+                flags.push('E');
+            }
+            if t.get("unloaded").and_then(Value::as_bool).unwrap_or(false) {
+                flags.push('z');
+            }
+            if flags.is_empty() {
+                flags.push('-');
+            }
+            let title = truncate_chars_plain(
+                &t.get("title").and_then(Value::as_str).unwrap_or("").replace('\n', " "),
+                80,
+            );
+            let url = truncate_chars_plain(t.get("url").and_then(Value::as_str).unwrap_or(""), 140);
+            lines.push(format!("{id} | {ws} | {folder} | {flags} | {title} | {url}"));
+        }
+    }
+
+    Some(truncate_utf8(&lines.join("\n"), MAX_PROMPT_SNAPSHOT_BYTES))
+}
+
+fn truncate_chars_plain(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
 fn truncate_utf8(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s.to_string();
@@ -321,10 +436,21 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> String {
     out
 }
 
-fn compose_prompt(user_prompt: &str, context: Option<&Value>, is_first_turn: bool) -> String {
+fn compose_prompt(
+    user_prompt: &str,
+    context: Option<&Value>,
+    bin_path: &str,
+    live_snapshot: Option<&str>,
+    is_first_turn: bool,
+) -> String {
     let mut sections: Vec<String> = Vec::new();
     if is_first_turn {
-        sections.push(SYSTEM_PROMPT_PREFIX.to_string());
+        sections.push(build_system_prompt(bin_path));
+    }
+    if let Some(snap) = live_snapshot {
+        if !snap.trim().is_empty() {
+            sections.push(snap.to_string());
+        }
     }
     if let Some(ctx) = context {
         let mut ctx_lines = Vec::new();
@@ -602,7 +728,15 @@ pub fn run_native_host(host: String, port: u16, timeout: u64) -> Result<()> {
                     .map(str::to_string);
                 let context = msg.get("context").cloned();
                 let is_first_turn = conversation_id.is_none();
-                let composed = compose_prompt(&prompt_text, context.as_ref(), is_first_turn);
+                let bin_path = zenctl_exe_path();
+                let live_snapshot = fetch_compact_prompt_snapshot(&host, port, timeout);
+                let composed = compose_prompt(
+                    &prompt_text,
+                    context.as_ref(),
+                    &bin_path,
+                    live_snapshot.as_deref(),
+                    is_first_turn,
+                );
 
                 let out_clone = Arc::clone(&stdout);
                 let active_clone = Arc::clone(&active_run);
@@ -679,6 +813,10 @@ fn spawn_and_stream_agy(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+
+    if mode == "auto" {
+        cmd.arg("--dangerously-skip-permissions");
+    }
 
     if let Some(ref cid) = conversation_id {
         cmd.arg("-r").arg(cid);
@@ -960,5 +1098,19 @@ mod tests {
         let t = truncate_utf8(s, 5);
         assert!(t.starts_with("abc"));
         assert!(t.contains("[truncated]"));
+    }
+
+    #[test]
+    fn compose_prompt_includes_bin_path_and_snapshot() {
+        let composed = compose_prompt(
+            "Ferme Dux",
+            None,
+            "/home/user/progs/zenctl",
+            Some("Live Zen Browser snapshot:\nTabs (1 total): ..."),
+            true,
+        );
+        assert!(composed.contains("\"/home/user/progs/zenctl\""));
+        assert!(composed.contains("Live Zen Browser snapshot:"));
+        assert!(composed.contains("Ferme Dux"));
     }
 }

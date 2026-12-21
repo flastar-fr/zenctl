@@ -220,7 +220,7 @@ pub fn close(
         if (!dryRun) {
           for (const { win, tab } of toClose) {
             if (!tab.closing && !tab.hasAttribute("zen-empty-tab")) {
-              win.gBrowser.removeTab(tab);
+              win.gBrowser.removeTab(tab, { skipPermitUnload: true });
             }
           }
         }
