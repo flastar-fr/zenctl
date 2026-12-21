@@ -10,6 +10,36 @@ use std::time::{Duration, Instant};
 pub const NATIVE_HOST_NAME: &str = "io.zenctl.host";
 pub const EXTENSION_ID: &str = "zenctl@flastar.dev";
 
+const CSS_START_MARKER: &str = "/* zenctl:start */";
+const CSS_END_MARKER: &str = "/* zenctl:end */";
+const CSS_BLOCK_BODY: &str = r#"#remote-control-box {
+  display: none !important;
+}
+#zen-tabbox-wrapper #sidebar-splitter {
+  width: 6px !important;
+  min-width: 6px !important;
+  margin: 0 -2px !important;
+  opacity: 0 !important;
+  background: var(--zen-accent-button-background, rgba(128, 128, 128, 0.45)) !important;
+  border-radius: 999px !important;
+  cursor: ew-resize !important;
+  z-index: 5 !important;
+  transition: opacity 0.15s ease !important;
+}
+#zen-tabbox-wrapper #sidebar-splitter:hover,
+#zen-tabbox-wrapper #sidebar-splitter[state="dragging"] {
+  opacity: 0.75 !important;
+}
+#zen-tabbox-wrapper #sidebar-box {
+  min-width: 240px !important;
+  max-width: 75vw !important;
+}"#;
+
+const USERJS_START_MARKER: &str = "// zenctl:start";
+const USERJS_END_MARKER: &str = "// zenctl:end";
+const USERJS_BLOCK_BODY: &str =
+    r#"user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);"#;
+
 #[derive(Debug, Clone, Copy)]
 pub struct InitOptions {
     pub check: bool,
@@ -26,6 +56,8 @@ pub struct InitReport {
     pub configured: bool,
     pub native_host_configured: bool,
     pub native_host_path: Option<String>,
+    pub profile_tweaks_configured: bool,
+    pub profiles_patched: Vec<String>,
     pub marionette_reachable: bool,
     pub endpoint: String,
     pub target_path: Option<String>,
@@ -63,6 +95,20 @@ pub fn run_init(opts: InitOptions, host: &str, port: u16) -> Result<InitReport> 
         }
     }
 
+    match apply_profile_tweaks(opts) {
+        Ok((configured, profiles, changes, mut msgs)) => {
+            report.profile_tweaks_configured = configured;
+            report.profiles_patched = profiles;
+            report.changes += changes;
+            report.messages.append(&mut msgs);
+        }
+        Err(err) => {
+            report
+                .messages
+                .push(format!("Zen profile tweaks setup failed: {err:#}"));
+        }
+    }
+
     if opts.launch && !opts.check && !opts.dry_run && !opts.uninstall {
         launch_zen(None, host, port, Some(15))?;
         report.launched = true;
@@ -86,6 +132,11 @@ pub fn print_init_report(report: &InitReport) {
     if let Some(ref nh) = report.native_host_path {
         println!("Native host manifest: {nh}");
     }
+    println!(
+        "Profile tweaks:       {} ({} profile(s))",
+        if report.profile_tweaks_configured { "yes" } else { "no" },
+        report.profiles_patched.len()
+    );
     println!(
         "Marionette reachable: {} ({})",
         if report.marionette_reachable { "yes" } else { "no" },
@@ -375,6 +426,8 @@ fn platform_init(opts: InitOptions, host: &str, port: u16, reachable: bool) -> R
         configured: false,
         native_host_configured: false,
         native_host_path: None,
+        profile_tweaks_configured: false,
+        profiles_patched: Vec::new(),
         marionette_reachable: reachable,
         endpoint,
         target_path: target_opt.as_ref().map(|p| p.display().to_string()),
@@ -590,6 +643,8 @@ fn platform_init(opts: InitOptions, host: &str, port: u16, reachable: bool) -> R
         configured: false,
         native_host_configured: false,
         native_host_path: None,
+        profile_tweaks_configured: false,
+        profiles_patched: Vec::new(),
         marionette_reachable: reachable,
         endpoint,
         target_path: None,
@@ -784,6 +839,8 @@ fn platform_init(opts: InitOptions, host: &str, port: u16, reachable: bool) -> R
         configured: false,
         native_host_configured: false,
         native_host_path: None,
+        profile_tweaks_configured: false,
+        profiles_patched: Vec::new(),
         marionette_reachable: reachable,
         endpoint,
         target_path: Some(plist_path.display().to_string()),
@@ -1126,6 +1183,301 @@ fn platform_native_host(opts: InitOptions) -> Result<(bool, Option<PathBuf>, usi
     Ok((true, Some(manifest), 3, msgs))
 }
 
+// ---------------------------------------------------------------------------
+// Zen profile discovery and idempotent userChrome.css / user.js tweaks
+// ---------------------------------------------------------------------------
+
+/// Insert or replace a marker-delimited block inside a text file.
+/// Returns `(updated_content, changed)`.
+pub fn upsert_managed_block(
+    existing: &str,
+    start_marker: &str,
+    end_marker: &str,
+    block_body: &str,
+) -> (String, bool) {
+    let block = format!("{start_marker}\n{block_body}\n{end_marker}");
+    if let (Some(start), Some(end_rel)) = (existing.find(start_marker), existing.find(end_marker)) {
+        if end_rel >= start {
+            let end = end_rel + end_marker.len();
+            let mut updated = String::with_capacity(existing.len() + block.len());
+            updated.push_str(&existing[..start]);
+            updated.push_str(&block);
+            updated.push_str(&existing[end..]);
+            let changed = updated != existing;
+            return (updated, changed);
+        }
+    }
+
+    let mut updated = existing.to_string();
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    if !updated.is_empty() {
+        updated.push('\n');
+    }
+    updated.push_str(&block);
+    updated.push('\n');
+    (updated, true)
+}
+
+/// Remove a marker-delimited block from a text file if present.
+/// Returns `(updated_content, changed)`.
+pub fn remove_managed_block(
+    existing: &str,
+    start_marker: &str,
+    end_marker: &str,
+) -> (String, bool) {
+    let (Some(start), Some(end_rel)) = (existing.find(start_marker), existing.find(end_marker))
+    else {
+        return (existing.to_string(), false);
+    };
+    if end_rel < start {
+        return (existing.to_string(), false);
+    }
+
+    let mut end = end_rel + end_marker.len();
+    if existing[end..].starts_with("\r\n") {
+        end += 2;
+    } else if existing[end..].starts_with('\n') {
+        end += 1;
+    }
+
+    let before = existing[..start].trim_end_matches(&['\r', '\n'][..]);
+    let after = existing[end..].trim_start_matches(&['\r', '\n'][..]);
+    let mut updated = String::new();
+    if !before.is_empty() {
+        updated.push_str(before);
+        updated.push('\n');
+        if !after.is_empty() {
+            updated.push('\n');
+        }
+    }
+    if !after.is_empty() {
+        updated.push_str(after);
+        if !updated.ends_with('\n') {
+            updated.push('\n');
+        }
+    }
+    (updated, true)
+}
+
+/// Parse profile paths from a Firefox/Zen `profiles.ini` file relative to `base_dir`.
+pub fn parse_profiles_ini(content: &str, base_dir: &Path) -> Vec<PathBuf> {
+    let mut profiles = Vec::new();
+    let mut in_profile_section = false;
+    let mut is_relative = true;
+    let mut path_val: Option<String> = None;
+
+    let flush = |profiles: &mut Vec<PathBuf>, is_rel: bool, path: &mut Option<String>| {
+        if let Some(raw) = path.take() {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                let resolved = if is_rel {
+                    base_dir.join(trimmed)
+                } else {
+                    PathBuf::from(trimmed)
+                };
+                profiles.push(resolved);
+            }
+        }
+    };
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if in_profile_section {
+                flush(&mut profiles, is_relative, &mut path_val);
+            }
+            let section = &trimmed[1..trimmed.len() - 1];
+            in_profile_section = section.starts_with("Profile");
+            is_relative = true;
+            path_val = None;
+            continue;
+        }
+        if !in_profile_section {
+            continue;
+        }
+        if let Some(v) = trimmed.strip_prefix("IsRelative=") {
+            is_relative = v.trim() != "0";
+        } else if let Some(v) = trimmed.strip_prefix("Path=") {
+            path_val = Some(v.to_string());
+        }
+    }
+    if in_profile_section {
+        flush(&mut profiles, is_relative, &mut path_val);
+    }
+
+    profiles
+}
+
+fn candidate_zen_profile_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    #[cfg(target_os = "linux")]
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        roots.push(home.join(".config/zen"));
+        roots.push(home.join(".zen"));
+        roots.push(home.join(".var/app/app.zen_browser.zen/.zen"));
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        roots.push(home.join("Library/Application Support/zen"));
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
+        roots.push(appdata.join("zen"));
+    }
+    roots
+}
+
+fn discover_zen_profiles() -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for root in candidate_zen_profile_roots() {
+        let ini = root.join("profiles.ini");
+        if !ini.exists() {
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(&ini) else {
+            continue;
+        };
+        for p in parse_profiles_ini(&content, &root) {
+            if !p.exists() {
+                continue;
+            }
+            let canon = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+            if !out
+                .iter()
+                .any(|existing| std::fs::canonicalize(existing).unwrap_or_else(|_| existing.clone()) == canon)
+            {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+fn apply_profile_tweaks(opts: InitOptions) -> Result<(bool, Vec<String>, usize, Vec<String>)> {
+    let profiles = discover_zen_profiles();
+    let mut msgs = Vec::new();
+    if profiles.is_empty() {
+        msgs.push("No Zen Browser profiles found for userChrome.css / user.js tweaks.".to_string());
+        return Ok((false, Vec::new(), 0, msgs));
+    }
+
+    let mut all_configured = true;
+    let mut patched_paths = Vec::new();
+    let mut total_changes = 0usize;
+
+    for profile in profiles {
+        let css_path = profile.join("chrome").join("userChrome.css");
+        let userjs_path = profile.join("user.js");
+
+        let css_existing = std::fs::read_to_string(&css_path).unwrap_or_default();
+        let userjs_existing = std::fs::read_to_string(&userjs_path).unwrap_or_default();
+
+        if opts.check {
+            let css_ok = css_existing.contains(CSS_START_MARKER) && css_existing.contains(CSS_END_MARKER);
+            let js_ok = userjs_existing.contains(USERJS_START_MARKER)
+                && userjs_existing.contains(USERJS_END_MARKER);
+            if css_ok && js_ok {
+                patched_paths.push(profile.display().to_string());
+                msgs.push(format!(
+                    "Profile tweaks configured (hide robot + resizable sidebar): {}",
+                    profile.display()
+                ));
+            } else {
+                all_configured = false;
+                msgs.push(format!(
+                    "Profile tweaks NOT configured: {} (run `zenctl init`).",
+                    profile.display()
+                ));
+            }
+            continue;
+        }
+
+        if opts.uninstall {
+            let (css_new, css_changed) =
+                remove_managed_block(&css_existing, CSS_START_MARKER, CSS_END_MARKER);
+            let (js_new, js_changed) =
+                remove_managed_block(&userjs_existing, USERJS_START_MARKER, USERJS_END_MARKER);
+            if css_changed {
+                total_changes += 1;
+                if opts.dry_run {
+                    msgs.push(format!("Would remove zenctl block from {}", css_path.display()));
+                } else if css_new.trim().is_empty() {
+                    let _ = std::fs::remove_file(&css_path);
+                    msgs.push(format!("Removed {}", css_path.display()));
+                } else {
+                    std::fs::write(&css_path, &css_new)?;
+                    msgs.push(format!("Removed zenctl block from {}", css_path.display()));
+                }
+            }
+            if js_changed {
+                total_changes += 1;
+                if opts.dry_run {
+                    msgs.push(format!("Would remove zenctl block from {}", userjs_path.display()));
+                } else if js_new.trim().is_empty() {
+                    let _ = std::fs::remove_file(&userjs_path);
+                    msgs.push(format!("Removed {}", userjs_path.display()));
+                } else {
+                    std::fs::write(&userjs_path, &js_new)?;
+                    msgs.push(format!("Removed zenctl block from {}", userjs_path.display()));
+                }
+            }
+            all_configured = false;
+            continue;
+        }
+
+        let (css_new, css_changed) = upsert_managed_block(
+            &css_existing,
+            CSS_START_MARKER,
+            CSS_END_MARKER,
+            CSS_BLOCK_BODY,
+        );
+        let (js_new, js_changed) = upsert_managed_block(
+            &userjs_existing,
+            USERJS_START_MARKER,
+            USERJS_END_MARKER,
+            USERJS_BLOCK_BODY,
+        );
+
+        if css_changed {
+            total_changes += 1;
+            if opts.dry_run {
+                msgs.push(format!("Would update {}", css_path.display()));
+            } else {
+                if let Some(parent) = css_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&css_path, &css_new)
+                    .with_context(|| format!("failed to write {}", css_path.display()))?;
+                msgs.push(format!("Updated {} (hide robot + resizable sidebar).", css_path.display()));
+            }
+        }
+        if js_changed {
+            total_changes += 1;
+            if opts.dry_run {
+                msgs.push(format!("Would update {}", userjs_path.display()));
+            } else {
+                std::fs::write(&userjs_path, &js_new)
+                    .with_context(|| format!("failed to write {}", userjs_path.display()))?;
+                msgs.push(format!(
+                    "Updated {} (enabled userChrome.css stylesheets).",
+                    userjs_path.display()
+                ));
+            }
+        }
+        if !css_changed && !js_changed {
+            msgs.push(format!(
+                "Profile tweaks already up to date: {}",
+                profile.display()
+            ));
+        }
+        patched_paths.push(profile.display().to_string());
+    }
+
+    Ok((all_configured, patched_paths, total_changes, msgs))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1222,5 +1574,80 @@ Exec=/opt/zen-browser-bin/zen-bin --marionette %u
         assert_eq!(manifest["type"], "stdio");
         assert_eq!(manifest["path"], "/home/user/.local/share/zenctl/native-host.sh");
         assert_eq!(manifest["allowed_extensions"], json!([EXTENSION_ID]));
+    }
+
+    #[test]
+    fn parses_profiles_ini_relative_and_absolute() {
+        let sample = "\
+[Profile1]
+Name=Default Profile
+IsRelative=1
+Path=abc123.Default Profile
+Default=1
+
+[Profile0]
+Name=Custom
+IsRelative=0
+Path=/tmp/custom-profile
+
+[General]
+StartWithLastProfile=1
+";
+        let base = Path::new("/home/user/.config/zen");
+        let found = parse_profiles_ini(sample, base);
+        assert_eq!(
+            found,
+            vec![
+                PathBuf::from("/home/user/.config/zen/abc123.Default Profile"),
+                PathBuf::from("/tmp/custom-profile"),
+            ]
+        );
+    }
+
+    #[test]
+    fn upsert_and_remove_managed_block_is_idempotent() {
+        let initial = "/* user rule */\n.foo { color: red; }\n";
+        let (inserted, changed1) = upsert_managed_block(
+            initial,
+            CSS_START_MARKER,
+            CSS_END_MARKER,
+            "#remote-control-box { display: none; }",
+        );
+        assert!(changed1);
+        assert!(inserted.contains(".foo { color: red; }"));
+        assert!(inserted.contains("#remote-control-box { display: none; }"));
+
+        // Re-running identical content is a no-op.
+        let (again, changed2) = upsert_managed_block(
+            &inserted,
+            CSS_START_MARKER,
+            CSS_END_MARKER,
+            "#remote-control-box { display: none; }",
+        );
+        assert!(!changed2);
+        assert_eq!(again, inserted);
+
+        // Updating body replaces only the delimited block.
+        let (updated, changed3) = upsert_managed_block(
+            &again,
+            CSS_START_MARKER,
+            CSS_END_MARKER,
+            "#remote-control-box { display: none !important; }",
+        );
+        assert!(changed3);
+        assert!(updated.contains(".foo { color: red; }"));
+        assert_eq!(updated.matches(CSS_START_MARKER).count(), 1);
+        assert!(updated.contains("display: none !important;"));
+
+        // Removing block preserves user rules cleanly.
+        let (removed, changed4) =
+            remove_managed_block(&updated, CSS_START_MARKER, CSS_END_MARKER);
+        assert!(changed4);
+        assert_eq!(removed.trim(), initial.trim());
+
+        let (removed_again, changed5) =
+            remove_managed_block(&removed, CSS_START_MARKER, CSS_END_MARKER);
+        assert!(!changed5);
+        assert_eq!(removed_again, removed);
     }
 }
