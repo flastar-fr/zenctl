@@ -9,7 +9,8 @@ mod setup;
 use clap::Parser;
 use cli::{Cli, Command, FolderCommand, SnapshotCommand};
 use commands::{
-    bookmarks, eval, folders, media_history, snapshots, status, tabs, workspaces, ConnConfig,
+    bookmarks, eval, extras, folders, media_history, snapshots, status, tabs, workspaces,
+    ConnConfig,
 };
 use marionette::MarionetteError;
 use setup::{launch_zen, print_init_report, run_init, InitOptions};
@@ -184,9 +185,18 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
             urls,
             ws,
             folder,
+            container,
             bg,
             pin,
-        } => tabs::open(cfg, &urls, ws.as_deref(), folder.as_deref(), bg, pin),
+        } => tabs::open(
+            cfg,
+            &urls,
+            ws.as_deref(),
+            folder.as_deref(),
+            container.as_deref(),
+            bg,
+            pin,
+        ),
         Command::Close {
             tab_ids,
             match_str,
@@ -243,6 +253,17 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
         Command::History { query, limit } => media_history::history(cfg, query.as_deref(), limit),
         Command::Closed { limit } => media_history::closed(cfg, limit),
         Command::Reopen { count, index } => media_history::reopen(cfg, count, index),
+        Command::Screenshot { tab_id, out, scale } => {
+            extras::screenshot(cfg, tab_id.as_deref(), &out, scale)
+        }
+        Command::Containers => extras::containers(cfg),
+        Command::ContainerCreate { name, color, icon } => {
+            extras::container_create(cfg, &name, &color, &icon)
+        }
+        Command::Compact { mode } => extras::compact(cfg, mode.as_deref()),
+        Command::ExportMd { ws, folder, out } => {
+            extras::export_md(cfg, ws.as_deref(), folder.as_deref(), out.as_deref())
+        }
         Command::Folders { ws } => folders::list(cfg, ws.as_deref()),
         Command::Folder { command } => match command {
             FolderCommand::List { ws } => folders::list(cfg, ws.as_deref()),

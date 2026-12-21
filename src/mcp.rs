@@ -1,3 +1,4 @@
+use crate::commands::extras::decode_base64;
 use crate::commands::snapshots::{restore_snapshot_internal, save_snapshot_internal};
 use crate::commands::ConnConfig;
 use crate::js::icon_to_href;
@@ -190,6 +191,90 @@ fn mcp_tools() -> Value {
                     "workspace": { "type": "string" }
                 },
                 "required": ["action"]
+            }
+        },
+        {
+            "name": "zen_audio",
+            "description": "List audible/muted tabs, mute/unmute tabs, or control media playback (play|pause|stop|toggle).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "mute", "unmute", "play", "pause", "stop", "toggle"] },
+                    "tabIds": { "type": "array", "items": { "type": "string" } },
+                    "all": { "type": "boolean", "default": false },
+                    "except": { "type": "string" }
+                },
+                "required": ["action"]
+            }
+        },
+        {
+            "name": "zen_history",
+            "description": "Search Zen Browser navigation history.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer", "default": 25 }
+                }
+            }
+        },
+        {
+            "name": "zen_reopen",
+            "description": "List or reopen recently closed tabs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "reopen"], "default": "reopen" },
+                    "count": { "type": "integer", "default": 1 },
+                    "index": { "type": "integer" }
+                }
+            }
+        },
+        {
+            "name": "zen_screenshot",
+            "description": "Capture a PNG screenshot of a loaded tab and write it to outPath.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tabId": { "type": "string" },
+                    "outPath": { "type": "string" },
+                    "scale": { "type": "number", "default": 1.0 }
+                },
+                "required": ["outPath"]
+            }
+        },
+        {
+            "name": "zen_containers",
+            "description": "List or create Multi-Account Containers.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create"], "default": "list" },
+                    "name": { "type": "string" },
+                    "color": { "type": "string", "default": "blue" },
+                    "icon": { "type": "string", "default": "circle" }
+                }
+            }
+        },
+        {
+            "name": "zen_compact",
+            "description": "Query or toggle Zen Compact Mode (query|on|off|toggle).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mode": { "type": "string", "enum": ["query", "on", "off", "toggle"], "default": "query" }
+                }
+            }
+        },
+        {
+            "name": "zen_export_md",
+            "description": "Export tabs grouped by workspace and folder as Markdown.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workspace": { "type": "string" },
+                    "folder": { "type": "string" }
+                }
             }
         },
         {
@@ -617,6 +702,183 @@ fn call_tool(cfg: &ConnConfig, name: &str, args: &Value) -> anyhow::Result<Value
                 other => anyhow::bail!("Unknown snapshot action: {other}"),
             }
         }
+        "zen_audio" => {
+            let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
+            Ok(cfg.run_js(
+                r#"
+                const [action, tabIds, doAll, exceptId] = arguments;
+                const win = getMainWindow();
+                if (action === "list") {
+                  return listAllTabs().filter(t => t.audible).concat(
+                    getWindowTabs(win).filter(t => t.muted && !t.hasAttribute("soundplaying")).map(t => ({
+                      ...serializeTab(t, 0, makeWsNameMap(win)), muted: true
+                    }))
+                  );
+                }
+                if (action === "mute" || action === "unmute") {
+                  const wantMuted = action === "mute";
+                  const changed = [];
+                  const targets = doAll
+                    ? getWindowTabs(win).filter(t => !t.hasAttribute("zen-empty-tab") && !t.closing && (!exceptId || (t.id !== exceptId && t.linkedPanel !== exceptId)) && (wantMuted ? (t.hasAttribute("soundplaying") && !t.muted) : !!t.muted))
+                    : (tabIds || []).map(id => findTabById(id)?.tab).filter(Boolean);
+                  for (const t of targets) {
+                    if (Boolean(t.muted) !== wantMuted) t.toggleMuteAudio();
+                    changed.push(t.id || t.linkedPanel);
+                  }
+                  return { action, changed };
+                }
+                const mediaTargets = (tabIds && tabIds.length)
+                  ? tabIds.map(id => findTabById(id)?.tab).filter(Boolean)
+                  : getWindowTabs(win).filter(t => !t.hasAttribute("pending") && t.linkedBrowser?.browsingContext?.mediaController?.isActive);
+                for (const t of mediaTargets) {
+                  const mc = t.linkedBrowser?.browsingContext?.mediaController;
+                  if (!mc) continue;
+                  if (action === "play") mc.play();
+                  else if (action === "pause") mc.pause();
+                  else if (action === "stop") mc.stop();
+                  else if (action === "toggle") { if (mc.isPlaying) mc.pause(); else mc.play(); }
+                }
+                return { action, count: mediaTargets.length };
+                "#,
+                &[
+                    json!(action),
+                    args.get("tabIds").cloned().unwrap_or(json!([])),
+                    json!(args.get("all").and_then(Value::as_bool).unwrap_or(false)),
+                    args.get("except").cloned().unwrap_or(Value::Null),
+                ],
+            )?)
+        }
+        "zen_history" => Ok(cfg.run_js(
+            r#"
+            const [query, limit] = arguments;
+            const win = getMainWindow();
+            const conn = await win.PlacesUtils.promiseDBConnection();
+            const q = query ? `%${String(query).trim().toLowerCase()}%` : null;
+            const sql = q
+              ? `SELECT url, title, visit_count, last_visit_date FROM moz_places WHERE (LOWER(url) LIKE :q OR LOWER(COALESCE(title,'')) LIKE :q) AND hidden = 0 ORDER BY last_visit_date DESC LIMIT :limit`
+              : `SELECT url, title, visit_count, last_visit_date FROM moz_places WHERE hidden = 0 AND last_visit_date IS NOT NULL ORDER BY last_visit_date DESC LIMIT :limit`;
+            const rows = await conn.executeCached(sql, q ? { q, limit: Number(limit) || 25 } : { limit: Number(limit) || 25 });
+            return rows.map(r => ({
+              url: r.getResultByName("url") || "",
+              title: r.getResultByName("title") || "",
+              visitCount: r.getResultByName("visit_count") || 0,
+            }));
+            "#,
+            &[
+                args.get("query").cloned().unwrap_or(Value::Null),
+                json!(args.get("limit").and_then(Value::as_u64).unwrap_or(25)),
+            ],
+        )?),
+        "zen_reopen" => Ok(cfg.run_js(
+            r#"
+            const [action, count, idx] = arguments;
+            const win = getMainWindow();
+            if (action === "list") {
+              return (win.SessionStore.getClosedTabDataForWindow(win) || []).slice(0, 20).map((it, i) => {
+                const st = it.state || {};
+                const entries = st.entries || [];
+                const e = entries[Math.max(0, (st.index || entries.length) - 1)] || {};
+                return { index: i, title: it.title || e.title || "", url: e.url || "" };
+              });
+            }
+            const reopened = [];
+            const map = makeWsNameMap(win);
+            if (idx !== null && idx !== undefined) {
+              const t = win.SessionStore.undoCloseTab(win, Number(idx));
+              if (t) reopened.push(serializeTab(t, 0, map));
+            } else {
+              for (let i = 0; i < Math.max(1, Number(count) || 1); i++) {
+                if (win.SessionStore.getClosedTabCountForWindow(win) <= 0) break;
+                const t = win.SessionStore.undoCloseTab(win, 0);
+                if (t) reopened.push(serializeTab(t, 0, map));
+              }
+            }
+            return { reopenedCount: reopened.length, tabs: reopened };
+            "#,
+            &[
+                json!(args.get("action").and_then(Value::as_str).unwrap_or("reopen")),
+                json!(args.get("count").and_then(Value::as_u64).unwrap_or(1)),
+                args.get("index").cloned().unwrap_or(Value::Null),
+            ],
+        )?),
+        "zen_screenshot" => {
+            let tab_id = args.get("tabId").cloned().unwrap_or(Value::Null);
+            let out_path = args.get("outPath").and_then(Value::as_str).unwrap_or("");
+            let scale = args.get("scale").and_then(Value::as_f64).unwrap_or(1.0);
+            let data = cfg.run_js(
+                r#"
+                const [tabId, scale] = arguments;
+                const f = tabId ? findTabById(tabId) : null;
+                if (tabId && !f) throw new Error(`Tab not found: ${tabId}`);
+                const win = f ? f.win : getMainWindow();
+                const tab = f ? f.tab : win.gBrowser.selectedTab;
+                if (!tab || tab.hasAttribute("pending")) throw new Error("Tab unavailable or unloaded.");
+                const wg = tab.linkedBrowser?.browsingContext?.currentWindowGlobal;
+                const bmp = await wg.drawSnapshot(null, Math.max(0.25, Math.min(2.0, Number(scale) || 1.0)), "white");
+                const c = win.document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
+                c.width = bmp.width; c.height = bmp.height;
+                c.getContext("2d").drawImage(bmp, 0, 0);
+                bmp.close();
+                return { width: c.width, height: c.height, base64: (c.toDataURL("image/png").split(",")[1] || "") };
+                "#,
+                &[tab_id, json!(scale)],
+            )?;
+            let bytes = decode_base64(data["base64"].as_str().unwrap_or(""))?;
+            std::fs::write(out_path, &bytes)?;
+            Ok(json!({ "path": out_path, "width": data["width"], "height": data["height"], "bytes": bytes.len() }))
+        }
+        "zen_containers" => Ok(cfg.run_js(
+            r#"
+            const [action, name, color, icon] = arguments;
+            const win = getMainWindow();
+            const cis = win.ContextualIdentityService;
+            if (action === "create") {
+              const c = cis.create(name, icon || "circle", color || "blue");
+              return { id: c.userContextId, name: c.name || name, color: c.color, icon: c.icon };
+            }
+            return cis.getPublicIdentities().map(c => ({
+              id: c.userContextId,
+              name: c.name || cis.getUserContextLabel(c.userContextId),
+              color: c.color,
+              icon: c.icon,
+            }));
+            "#,
+            &[
+                json!(args.get("action").and_then(Value::as_str).unwrap_or("list")),
+                args.get("name").cloned().unwrap_or(Value::Null),
+                json!(args.get("color").and_then(Value::as_str).unwrap_or("blue")),
+                json!(args.get("icon").and_then(Value::as_str).unwrap_or("circle")),
+            ],
+        )?),
+        "zen_compact" => Ok(cfg.run_js(
+            r#"
+            const [mode] = arguments;
+            const win = getMainWindow();
+            const mgr = win.gZenCompactModeManager;
+            const key = "zen.view.compact.enable-at-startup";
+            const cur = mgr && "preference" in mgr ? !!mgr.preference : Services.prefs.getBoolPref(key, false);
+            if (!mode || mode === "query") return { enabled: cur };
+            const next = mode === "toggle" ? !cur : mode === "on";
+            if (mgr && "preference" in mgr) mgr.preference = next; else Services.prefs.setBoolPref(key, next);
+            return { enabled: next };
+            "#,
+            &[json!(args.get("mode").and_then(Value::as_str).unwrap_or("query"))],
+        )?),
+        "zen_export_md" => Ok(cfg.run_js(
+            r#"
+            const [wsQ, fQ] = arguments;
+            const win = getMainWindow();
+            const wsId = wsQ ? resolveWorkspace(win, wsQ).uuid : null;
+            const fId = fQ ? findFolderByIdOrQuery(fQ, wsId).folder.id : null;
+            const tabs = listAllTabs(wsId, null).filter(t => !fId || t.folderId === fId);
+            const lines = tabs.map(t => `- [${(t.title || t.url).replace(/[\[\]]/g, "")}](${t.url})`);
+            return { tabCount: tabs.length, markdown: lines.join("\n") };
+            "#,
+            &[
+                args.get("workspace").cloned().unwrap_or(Value::Null),
+                args.get("folder").cloned().unwrap_or(Value::Null),
+            ],
+        )?),
         "zen_eval" => {
             let js = args.get("js").and_then(Value::as_str).unwrap_or("");
             let eval_args = args

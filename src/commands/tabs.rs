@@ -80,12 +80,13 @@ pub fn open(
     urls: &[String],
     ws: Option<&str>,
     folder: Option<&str>,
+    container: Option<&str>,
     bg: bool,
     pin: bool,
 ) -> Result<()> {
     let data = cfg.run_js(
         r#"
-        const [urls, wsQuery, folderQuery, bg, pin] = arguments;
+        const [urls, wsQuery, folderQuery, containerQuery, bg, pin] = arguments;
         const mainWin = getMainWindow();
         let targetFolder = null;
         let targetWin = mainWin;
@@ -104,12 +105,34 @@ pub fn open(
             ? resolveWorkspace(targetWin, wsQuery)
             : getWorkspaces(targetWin).find(w => w.uuid === targetWin.gZenWorkspaces?.activeWorkspace) || null;
 
+        let userContextId = ws?.containerTabId || 0;
+        if (containerQuery !== null && containerQuery !== undefined && String(containerQuery).trim() !== "") {
+          const cq = String(containerQuery).trim();
+          if (/^\d+$/.test(cq)) {
+            userContextId = parseInt(cq, 10);
+          } else {
+            const cis = targetWin.ContextualIdentityService;
+            if (!cis) throw new Error("ContextualIdentityService is unavailable.");
+            const identities = cis.getPublicIdentities();
+            const qLower = cq.toLowerCase();
+            const match = identities.find(c =>
+              String(c.name || cis.getUserContextLabel(c.userContextId) || "").toLowerCase() === qLower
+            ) || identities.find(c =>
+              String(c.name || cis.getUserContextLabel(c.userContextId) || "").toLowerCase().includes(qLower)
+            );
+            if (!match) {
+              throw new Error(`Container not found: "${cq}"`);
+            }
+            userContextId = match.userContextId;
+          }
+        }
+
         const activeWsId = targetWin.gZenWorkspaces?.activeWorkspace || null;
         const created = [];
 
         for (const url of urls) {
           const tab = targetWin.gBrowser.addTrustedTab(url, {
-            userContextId: ws?.containerTabId || 0,
+            userContextId,
           });
           if (ws && ws.uuid !== activeWsId) {
             targetWin.gZenWorkspaces.moveTabToWorkspace(tab, ws.uuid);
@@ -137,7 +160,7 @@ pub fn open(
         const winIdx = getBrowserWindows().indexOf(targetWin);
         return created.map(t => serializeTab(t, winIdx, wsNameMap));
         "#,
-        &[json!(urls), json!(ws), json!(folder), json!(bg), json!(pin)],
+        &[json!(urls), json!(ws), json!(folder), json!(container), json!(bg), json!(pin)],
     )?;
 
     if cfg.json {

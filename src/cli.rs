@@ -158,6 +158,9 @@ pub enum Command {
         /// Place newly opened tab(s) into this folder (automatically pins them)
         #[arg(long)]
         folder: Option<String>,
+        /// Container name or numeric ID (e.g. "Work" or "2")
+        #[arg(long)]
+        container: Option<String>,
         /// Open in background without switching workspace or focusing the tab
         #[arg(long)]
         bg: bool,
@@ -359,6 +362,53 @@ pub enum Command {
         /// Specific 0-based index from `zenctl closed`
         #[arg(long)]
         index: Option<usize>,
+    },
+
+    /// Capture a PNG screenshot of a loaded tab
+    Screenshot {
+        /// Optional tab ID (defaults to active tab)
+        tab_id: Option<String>,
+        /// Output PNG file path
+        #[arg(long)]
+        out: String,
+        /// Render scale (0.25 to 2.0)
+        #[arg(long, default_value_t = 1.0)]
+        scale: f64,
+    },
+
+    /// List Multi-Account Containers
+    Containers,
+
+    /// Create a Multi-Account Container
+    ContainerCreate {
+        /// Container name
+        name: String,
+        /// Container color (blue, turquoise, green, yellow, orange, red, pink, purple, toolbar)
+        #[arg(long, default_value = "blue")]
+        color: String,
+        /// Container icon (fingerprint, briefcase, dollar, cart, circle, gift, vacation, food, fruit, pet, tree, chill)
+        #[arg(long, default_value = "circle")]
+        icon: String,
+    },
+
+    /// Query or toggle Zen Compact Mode (on|off|toggle)
+    Compact {
+        /// Optional mode ("on", "off", or "toggle"; omit to query current state)
+        #[arg(value_parser = ["on", "off", "toggle"])]
+        mode: Option<String>,
+    },
+
+    /// Export tabs as a Markdown list grouped by workspace and folder
+    ExportMd {
+        /// Filter to a specific workspace
+        #[arg(long)]
+        ws: Option<String>,
+        /// Filter to a specific folder
+        #[arg(long)]
+        folder: Option<String>,
+        /// Optional output file path (prints to stdout if omitted)
+        #[arg(long)]
+        out: Option<String>,
     },
 
     /// List all Zen tab folders (shortcut for `zenctl folder list`)

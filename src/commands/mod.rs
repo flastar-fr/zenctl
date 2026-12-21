@@ -1,5 +1,6 @@
 pub mod bookmarks;
 pub mod eval;
+pub mod extras;
 pub mod folders;
 pub mod media_history;
 pub mod snapshots;

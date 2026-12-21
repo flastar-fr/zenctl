@@ -50,6 +50,9 @@ Quick reference:
 - `"{bin_path}" folder create <NAME> [TAB_ID...] [--ws WS] [--parent FOLDER] [--icon EMOJI|URL] [--collapsed]`
 - `"{bin_path}" folder add/remove/rename/icon/move/collapse/expand/unload/delete/export-bookmarks/import-bookmarks`
 - `"{bin_path}" snapshot save/list/show/restore/delete`
+- `"{bin_path}" audio` | `mute [<TAB_ID...> | --all] [--except <ID>] [--unmute]` | `media <play|pause|stop|toggle> [<TAB_ID>]`
+- `"{bin_path}" history [<QUERY>] [--limit 25]` | `closed [--limit 20]` | `reopen [--count 1] [--index N]`
+- `"{bin_path}" screenshot [<TAB_ID>] --out <PATH>` | `containers` | `container-create <NAME>` | `compact [on|off|toggle]` | `export-md [--ws WS]`
 - `"{bin_path}" eval '<JS body returning JSON>' [--arg <JSON>...]` (privileged chrome JS)
 
 Safety reminder: `folder delete <FOLDER>` closes its tabs unless `--keep-tabs` is passed."#
