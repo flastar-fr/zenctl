@@ -1197,6 +1197,302 @@ pub fn upload(cfg: &ConnConfig, tab_id: &str, target: &str, files: &[String]) ->
     Ok(())
 }
 
+pub fn navigate(cfg: &ConnConfig, tab_id: &str, url: &str) -> Result<()> {
+    validate_page_url(url)?;
+    let data = cfg.run_js(
+        r#"
+        const [tabId, targetUrl] = arguments;
+        const found = findTabById(tabId);
+        if (!found) throw new Error(`Tab not found: ${tabId}`);
+        const { win, tab } = found;
+        const browser = tab.linkedBrowser;
+        if (!browser) throw new Error(`Tab ${tabId} has no linkedBrowser.`);
+        if (tab.hasAttribute("pending")) {
+          win.gBrowser.reloadTab(tab);
+        }
+        const prevSelectedTab = win.gBrowser.selectedTab;
+        const isBackground = Boolean(prevSelectedTab && prevSelectedTab !== tab);
+        browser.fixupAndLoadURIString(targetUrl, {
+          triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+        });
+        if (isBackground && prevSelectedTab && !prevSelectedTab.closing && win.gBrowser.selectedTab !== prevSelectedTab) {
+          win.gBrowser.selectedTab = prevSelectedTab;
+        }
+        return {
+          id: tab.id || tab.linkedPanel || tabId,
+          url: targetUrl,
+          navigated: true,
+        };
+        "#,
+        &[json!(tab_id), json!(url.trim())],
+    )?;
+
+    if cfg.json {
+        return print_json(&data);
+    }
+    println!("Navigated tab {tab_id} to {url}.");
+    Ok(())
+}
+
+pub fn go_history(cfg: &ConnConfig, tab_id: &str, forward: bool) -> Result<()> {
+    let data = cfg.run_js(
+        r#"
+        const [tabId, goForward] = arguments;
+        const found = findTabById(tabId);
+        if (!found) throw new Error(`Tab not found: ${tabId}`);
+        const { win, tab } = found;
+        if (tab.hasAttribute("pending")) {
+          throw new Error(`Tab ${tabId} is unloaded (pending). Run \`zenctl reload ${tabId}\` first.`);
+        }
+        const browser = tab.linkedBrowser;
+        if (!browser) throw new Error(`Tab ${tabId} has no linkedBrowser.`);
+        const curUrl = browser.currentURI?.spec || "";
+        if (!/^https?:\/\//i.test(curUrl)) {
+          throw new Error(`Refusing to navigate privileged or non-HTTP(S) tab URL: ${curUrl || "(empty)"}`);
+        }
+        const prevSelectedTab = win.gBrowser.selectedTab;
+        const isBackground = Boolean(prevSelectedTab && prevSelectedTab !== tab);
+        if (goForward) {
+          if (!browser.canGoForward) throw new Error(`Tab ${tabId} cannot go forward.`);
+          browser.goForward();
+        } else {
+          if (!browser.canGoBack) throw new Error(`Tab ${tabId} cannot go back.`);
+          browser.goBack();
+        }
+        if (isBackground && prevSelectedTab && !prevSelectedTab.closing && win.gBrowser.selectedTab !== prevSelectedTab) {
+          win.gBrowser.selectedTab = prevSelectedTab;
+        }
+        return {
+          id: tab.id || tab.linkedPanel || tabId,
+          direction: goForward ? "forward" : "back",
+          ok: true,
+        };
+        "#,
+        &[json!(tab_id), json!(forward)],
+    )?;
+
+    if cfg.json {
+        return print_json(&data);
+    }
+    let dir = if forward { "forward" } else { "back" };
+    println!("Navigated {dir} on tab {tab_id}.");
+    Ok(())
+}
+
+pub fn select_option(cfg: &ConnConfig, tab_id: &str, target: &str, option: &str) -> Result<()> {
+    let parsed = parse_target(target)?;
+    let opt_trimmed = option.trim();
+    if opt_trimmed.is_empty() {
+        bail!("Option value/label cannot be empty.");
+    }
+    let spec_json = serde_json::to_string(&parsed.to_json())?;
+    let opt_json = serde_json::to_string(opt_trimmed)?;
+
+    let frame_body = format!(
+        r#"
+        {FRAME_DOM_HELPERS}
+        const targetSpec = {spec_json};
+        const query = {opt_json};
+        const qLower = query.toLowerCase();
+
+        const el = resolveTarget(targetSpec);
+        const tag = (el.localName || el.tagName || "").toLowerCase();
+        if (tag !== "select") {{
+          throw new Error(`Target element <${{tag}}> is not a <select>.`);
+        }}
+        const options = Array.from(el.options || []);
+        if (!options.length) {{
+          throw new Error("Target <select> has no options.");
+        }}
+
+        let chosen = options.find(o => String(o.value) === query);
+        if (!chosen) {{
+          const exactLabel = options.filter(o => String(o.label || o.textContent || "").trim().toLowerCase() === qLower);
+          if (exactLabel.length === 1) chosen = exactLabel[0];
+          else if (exactLabel.length > 1) {{
+            throw new Error(`Ambiguous option "${{query}}" matches multiple options.`);
+          }}
+        }}
+        if (!chosen) {{
+          const partial = options.filter(o => String(o.label || o.textContent || "").trim().toLowerCase().includes(qLower));
+          if (partial.length === 1) chosen = partial[0];
+          else if (partial.length > 1) {{
+            throw new Error(`Ambiguous option "${{query}}" matches ${{partial.length}} options.`);
+          }}
+        }}
+        if (!chosen) {{
+          throw new Error(`Option not found: "${{query}}".`);
+        }}
+
+        const elWin = el.ownerDocument?.defaultView || content;
+        el.value = chosen.value;
+        chosen.selected = true;
+        el.dispatchEvent(new elWin.Event("input", {{ bubbles: true, composed: true }}));
+        el.dispatchEvent(new elWin.Event("change", {{ bubbles: true, composed: true }}));
+        if (__isBackground) {{
+          await new Promise(r => content.setTimeout(r, 60));
+        }}
+
+        sendAsyncMessage(__msgId, {{
+          ok: true,
+          url: content.location?.href || "",
+          selectedValue: String(chosen.value || ""),
+          selectedLabel: cleanText(chosen.label || chosen.textContent || "", 80),
+        }});
+        "#
+    );
+
+    let data = run_page_frame_script(cfg, tab_id, &frame_body, 8_000)?;
+    if cfg.json {
+        return print_json(&data);
+    }
+    let val = data
+        .get("selectedValue")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let label = data
+        .get("selectedLabel")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    println!("Selected {label:?} (value={val:?}) in {target} on tab {tab_id}.");
+    Ok(())
+}
+
+pub fn extract(
+    cfg: &ConnConfig,
+    tab_id: &str,
+    selector: Option<&str>,
+    links: bool,
+    tables: bool,
+    limit: usize,
+) -> Result<()> {
+    let want_links = links || (!tables && selector.is_none());
+    let sel_json = serde_json::to_string(&selector.unwrap_or("").trim())?;
+    let max_items = limit.max(1);
+
+    let frame_body = format!(
+        r#"
+        {FRAME_DOM_HELPERS}
+        const wantLinks = {want_links};
+        const wantTables = {tables};
+        const sel = {sel_json};
+        const maxItems = {max_items};
+        const roots = collectRoots(content.document);
+
+        const out = {{
+          title: content.document.title || "",
+          url: content.location?.href || "",
+        }};
+
+        if (wantLinks) {{
+          const foundLinks = [];
+          const seenHref = new Set();
+          for (const {{ root }} of roots) {{
+            let anchors = [];
+            try {{ anchors = root.querySelectorAll("a[href]"); }} catch (_) {{ continue; }}
+            for (const a of anchors) {{
+              if (!isVisible(a)) continue;
+              const href = String(a.href || a.getAttribute("href") || "").trim();
+              if (!href || href.startsWith("javascript:")) continue;
+              const text = cleanText(a.innerText || a.textContent || a.getAttribute("aria-label") || "", 100);
+              const key = `${{text}}\n${{href}}`;
+              if (seenHref.has(key)) continue;
+              seenHref.add(key);
+              foundLinks.push({{ text, href }});
+              if (foundLinks.length >= maxItems) break;
+            }}
+            if (foundLinks.length >= maxItems) break;
+          }}
+          out.links = foundLinks;
+        }}
+
+        if (wantTables) {{
+          const foundTables = [];
+          for (const {{ root }} of roots) {{
+            let tbls = [];
+            try {{ tbls = root.querySelectorAll("table"); }} catch (_) {{ continue; }}
+            for (const tbl of tbls) {{
+              if (!isVisible(tbl)) continue;
+              const rows = [];
+              for (const tr of tbl.querySelectorAll("tr")) {{
+                const cells = Array.from(tr.querySelectorAll("th, td")).map(c => cleanText(c.innerText || c.textContent || "", 120));
+                if (cells.some(c => c.length > 0)) rows.push(cells);
+                if (rows.length >= maxItems) break;
+              }}
+              if (rows.length > 0) foundTables.push(rows);
+              if (foundTables.length >= 10) break;
+            }}
+            if (foundTables.length >= 10) break;
+          }}
+          out.tables = foundTables;
+        }}
+
+        if (sel) {{
+          const matches = [];
+          for (const {{ root }} of roots) {{
+            let els = [];
+            try {{ els = root.querySelectorAll(sel); }} catch (e) {{
+              throw new Error(`Invalid CSS selector "${{sel}}": ${{e.message || e}}`);
+            }}
+            for (const el of els) {{
+              const text = cleanText(el.innerText || el.textContent || "", 500);
+              if (text) matches.push(text);
+              if (matches.length >= maxItems) break;
+            }}
+            if (matches.length >= maxItems) break;
+          }}
+          out.matches = matches;
+        }}
+
+        sendAsyncMessage(__msgId, out);
+        "#
+    );
+
+    let data = run_page_frame_script(cfg, tab_id, &frame_body, 10_000)?;
+    if cfg.json {
+        return print_json(&data);
+    }
+
+    let mut lines = Vec::new();
+    let title = data.get("title").and_then(Value::as_str).unwrap_or("");
+    let url = data.get("url").and_then(Value::as_str).unwrap_or("");
+    lines.push(format!("Page: {title} <{url}>"));
+
+    if let Some(arr) = data.get("links").and_then(Value::as_array) {
+        lines.push(format!("Links ({}):", arr.len()));
+        for (idx, item) in arr.iter().enumerate() {
+            let t = item.get("text").and_then(Value::as_str).unwrap_or("");
+            let h = item.get("href").and_then(Value::as_str).unwrap_or("");
+            lines.push(format!("  [{}] {} -> {}", idx + 1, t, h));
+        }
+    }
+    if let Some(tbls) = data.get("tables").and_then(Value::as_array) {
+        lines.push(format!("Tables ({}):", tbls.len()));
+        for (ti, tbl) in tbls.iter().enumerate() {
+            lines.push(format!("  Table #{}:", ti + 1));
+            if let Some(rows) = tbl.as_array() {
+                for row in rows {
+                    if let Some(cells) = row.as_array() {
+                        let row_str: Vec<&str> = cells.iter().filter_map(Value::as_str).collect();
+                        lines.push(format!("    | {} |", row_str.join(" | ")));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(matches) = data.get("matches").and_then(Value::as_array) {
+        lines.push(format!("Selector matches ({}):", matches.len()));
+        for (idx, m) in matches.iter().enumerate() {
+            if let Some(s) = m.as_str() {
+                lines.push(format!("  [{}] {}", idx + 1, s));
+            }
+        }
+    }
+
+    println!("{}", wrap_untrusted(&lines.join("\n")));
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

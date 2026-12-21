@@ -7,7 +7,7 @@ mod native_host;
 mod setup;
 
 use clap::Parser;
-use cli::{Cli, Command, FolderCommand, PageCommand, SnapshotCommand};
+use cli::{BookmarkCommand, Cli, Command, FolderCommand, PageCommand, SnapshotCommand};
 use commands::{
     bookmarks, eval, extras, folders, media_history, page, self_update, snapshots, status, tabs,
     workspaces, ConnConfig,
@@ -41,6 +41,8 @@ Workspaces:
 Tabs:
   zenctl open <URL...> [--ws WS] [--folder FOLDER] [--bg] [--pin]
   zenctl close [<TAB_ID...> | --match TEXT] [--ws WS] [--folder FOLDER] [--dry-run]
+  zenctl dedupe [--ws WS] [--ignore-query] [--dry-run]
+  zenctl downloads [--limit 20] [--query TEXT] | bookmarks search [<QUERY>] | bookmarks add <URL> [--title T] [--folder F]
   zenctl activate <TAB_ID>
   zenctl move <TAB_ID...> --to <WS>
   zenctl pin <TAB_ID...> | unpin <TAB_ID...> | reload <TAB_ID...> [--bypass-cache] | unload <TAB_ID...>
@@ -63,6 +65,8 @@ Page interaction (HTTP/HTTPS tabs, traverses Shadow DOM):
   zenctl page wait <TAB_ID> [--text TEXT] [--selector SEL] [--timeout 10]
   zenctl page scroll <TAB_ID> <up|down|top|bottom|REF|SELECTOR> | press <TAB_ID> <KEY>
   zenctl page upload <TAB_ID> <REF|SELECTOR> <FILE...>
+  zenctl page navigate <TAB_ID> <URL> | back <TAB_ID> | forward <TAB_ID>
+  zenctl page select <TAB_ID> <REF|SELECTOR> <OPTION> | extract <TAB_ID> [--links] [--tables] [--selector SEL]
 
 Escape hatch (privileged chrome JS):
   zenctl eval '<JS body returning JSON>' [--arg <JSON>...]
@@ -237,8 +241,9 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
             ws,
             keep,
             include_pinned,
+            ignore_query,
             dry_run,
-        } => tabs::dedupe(cfg, ws.as_deref(), &keep, include_pinned, dry_run),
+        } => tabs::dedupe(cfg, ws.as_deref(), &keep, include_pinned, ignore_query, dry_run),
         Command::Sort { ws, by, reverse } => tabs::sort(cfg, ws.as_deref(), &by, reverse),
         Command::Split { tab_ids, layout } => tabs::split(cfg, &tab_ids, &layout),
         Command::Unsplit { tab_id } => tabs::unsplit(cfg, tab_id.as_deref()),
@@ -257,6 +262,17 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
         Command::Media { action, tab_id } => {
             media_history::media(cfg, &action, tab_id.as_deref())
         }
+        Command::Downloads { limit, query } => {
+            media_history::downloads(cfg, limit, query.as_deref())
+        }
+        Command::Bookmarks { command } => match command {
+            BookmarkCommand::Search { query, limit } => {
+                bookmarks::search(cfg, query.as_deref(), limit)
+            }
+            BookmarkCommand::Add { url, title, folder } => {
+                bookmarks::add(cfg, &url, title.as_deref(), folder.as_deref())
+            }
+        },
         Command::History { query, limit } => media_history::history(cfg, query.as_deref(), limit),
         Command::Closed { limit } => media_history::closed(cfg, limit),
         Command::Reopen { count, index } => media_history::reopen(cfg, count, index),
@@ -353,6 +369,21 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
                 target,
                 files,
             } => page::upload(cfg, &tab_id, &target, &files),
+            PageCommand::Navigate { tab_id, url } => page::navigate(cfg, &tab_id, &url),
+            PageCommand::Back { tab_id } => page::go_history(cfg, &tab_id, false),
+            PageCommand::Forward { tab_id } => page::go_history(cfg, &tab_id, true),
+            PageCommand::Select {
+                tab_id,
+                target,
+                option,
+            } => page::select_option(cfg, &tab_id, &target, &option),
+            PageCommand::Extract {
+                tab_id,
+                selector,
+                links,
+                tables,
+                limit,
+            } => page::extract(cfg, &tab_id, selector.as_deref(), links, tables, limit),
         },
         Command::Eval { js, args } => eval::eval(cfg, &js, &args),
         Command::NativeHost => native_host::run_native_host(cfg.host.clone(), cfg.port, cfg.timeout),

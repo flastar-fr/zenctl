@@ -229,6 +229,9 @@ If a name/substring matches multiple workspaces or folders, `zenctl` returns an 
 - `zenctl mute [<TAB_ID...>] [--all] [--except <TAB_ID>] [--unmute]` — mute or unmute tabs.
 - `zenctl media <play|pause|stop|toggle> [<TAB_ID>]` — control media playback.
 - `zenctl history [<QUERY>] [--limit 25]` — search browsing history.
+- `zenctl downloads [--limit 20] [--query <TEXT>]` — list recent downloads with their local file paths.
+- `zenctl bookmarks search [<QUERY>] [--limit 30]` / `zenctl bookmarks add <URL> [--title <T>] [--folder <F>]` — search or add bookmarks.
+- `zenctl dedupe [--ws <WS>] [--keep first|last] [--include-pinned] [--ignore-query] [--dry-run]` — close duplicate tabs (`--ignore-query` ignores query/fragments while preserving YouTube `?v=`).
 - `zenctl closed [--limit 20]` / `zenctl reopen [--count 1] [--index <N>]` — inspect and reopen recently closed tabs.
 - `zenctl screenshot [<TAB_ID>] --out <PATH> [--scale 1.0]` — capture a PNG screenshot of a loaded tab.
 - `zenctl containers` / `zenctl container-create <NAME> [--color blue] [--icon circle]` — list/create Multi-Account Containers (also pass `--container <NAME|ID>` to `zenctl open`).
@@ -244,6 +247,9 @@ Works on loaded `http://` and `https://` tabs (privileged schemes like `about:`,
 - `zenctl page scroll <TAB_ID> <up|down|top|bottom|REF_OR_SELECTOR>` — scroll viewport or element into view.
 - `zenctl page press <TAB_ID> <KEY>` — dispatch key events (`Enter`, `Escape`, `Space`, `Tab`, `ArrowDown`, etc.) to the active element.
 - `zenctl page upload <TAB_ID> <REF_OR_SELECTOR> <FILE...>` — upload one or more local files to an `<input type="file">` (including hidden inputs) or HTML5 drag-and-drop zone.
+- `zenctl page navigate <TAB_ID> <URL>` / `back <TAB_ID>` / `forward <TAB_ID>` — navigate an existing tab in the background.
+- `zenctl page select <TAB_ID> <REF_OR_SELECTOR> <OPTION>` — select an option in a `<select>` element by value, label, or unique substring.
+- `zenctl page extract <TAB_ID> [--links] [--tables] [--selector <SEL>] [--limit 50]` — extract links, tables, or selector text from the deep DOM.
 
 ### Privileged JavaScript Escape Hatch
 - `zenctl eval '<JS body>' [--arg <JSON>...]`

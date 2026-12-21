@@ -309,3 +309,108 @@ pub fn reopen(cfg: &ConnConfig, count: usize, index: Option<usize>) -> Result<()
     }
     Ok(())
 }
+
+pub fn downloads(cfg: &ConnConfig, limit: usize, query: Option<&str>) -> Result<()> {
+    let data = cfg.run_js(
+        r#"
+        const [limit, query] = arguments;
+        const maxItems = Math.max(1, Number(limit) || 20);
+        const qLower = query ? String(query).trim().toLowerCase() : "";
+        const items = [];
+        const seenPaths = new Set();
+
+        function addItem(entry) {
+          const path = String(entry.path || "").trim();
+          const url = String(entry.url || "").trim();
+          const filename = String(entry.filename || (path ? path.split(/[\\/]/).pop() : "") || "").trim();
+          if (!path && !url) return;
+          if (qLower) {
+            const hay = `${filename}\n${path}\n${url}`.toLowerCase();
+            if (!hay.includes(qLower)) return;
+          }
+          const key = path || url;
+          if (seenPaths.has(key)) return;
+          seenPaths.add(key);
+          items.push({
+            filename,
+            path,
+            url,
+            size: entry.size ?? null,
+            succeeded: entry.succeeded !== false,
+            endTime: entry.endTime ?? null,
+          });
+        }
+
+        try {
+          const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+          const list = await Downloads.getList(Downloads.ALL);
+          const all = await list.getAll();
+          for (const d of [...all].reverse()) {
+            addItem({
+              path: d.target?.path || "",
+              url: d.source?.url || "",
+              size: typeof d.target?.size === "number" ? d.target.size : null,
+              succeeded: !!d.succeeded,
+              endTime: d.endTime ? new Date(d.endTime).toISOString() : null,
+            });
+          }
+        } catch (_) {}
+
+        try {
+          const win = getMainWindow();
+          if (win.PlacesUtils?.withConnectionWrapper) {
+            await win.PlacesUtils.withConnectionWrapper("zenctl-downloads", async (db) => {
+              const rows = await db.execute(
+                `SELECT p.url AS url, a.content AS dest, a.lastModified AS ts
+                 FROM moz_annos a
+                 JOIN moz_anno_attributes n ON n.id = a.anno_attribute_id
+                 JOIN moz_places p ON p.id = a.place_id
+                 WHERE n.name = 'downloads/destinationFileURI'
+                 ORDER BY a.lastModified DESC
+                 LIMIT :lim`,
+                { lim: maxItems * 4 }
+              );
+              for (const row of rows) {
+                const destUri = row.getResultByName("dest") || "";
+                const url = row.getResultByName("url") || "";
+                const ts = row.getResultByName("ts") || 0;
+                let fsPath = destUri;
+                if (destUri.startsWith("file://")) {
+                  try {
+                    fsPath = Services.io.newURI(destUri).QueryInterface(Ci.nsIFileURL).file.path;
+                  } catch (_) {}
+                }
+                addItem({
+                  path: fsPath,
+                  url,
+                  size: null,
+                  succeeded: true,
+                  endTime: ts ? new Date(Math.floor(ts / 1000)).toISOString() : null,
+                });
+              }
+            });
+          }
+        } catch (_) {}
+
+        return items.slice(0, maxItems);
+        "#,
+        &[json!(limit), json!(query)],
+    )?;
+
+    if cfg.json {
+        return print_json(&data);
+    }
+
+    let arr = data.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if arr.is_empty() {
+        println!("No downloads found.");
+        return Ok(());
+    }
+    for d in arr {
+        let name = d.get("filename").and_then(Value::as_str).unwrap_or("");
+        let path = d.get("path").and_then(Value::as_str).unwrap_or("");
+        let url = d.get("url").and_then(Value::as_str).unwrap_or("");
+        println!("{name}  {path}  <{url}>");
+    }
+    Ok(())
+}

@@ -556,15 +556,17 @@ function renderMessages(state) {
 
         const cmd = document.createElement("span");
         cmd.className = "tool-chip-cmd";
-        cmd.textContent = tool.command || tool.toolName || "tool";
+        const rawCmd = tool.command || tool.toolName || "tool";
+        cmd.textContent = formatToolLabel(rawCmd);
+        cmd.title = rawCmd;
         summary.appendChild(st);
         summary.appendChild(cmd);
         details.appendChild(summary);
 
-        if (tool.output) {
+        if (tool.output || rawCmd) {
           const out = document.createElement("pre");
           out.className = "tool-chip-out";
-          out.textContent = tool.output;
+          out.textContent = tool.output ? `$ ${rawCmd}\n\n${tool.output}` : `$ ${rawCmd}`;
           details.appendChild(out);
         }
         toolList.appendChild(details);
@@ -665,13 +667,64 @@ function hideMentionMenu() {
   clearNode(els.mentionMenu);
 }
 
+function formatToolLabel(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "Action";
+  const m = s.match(/zenctl(?:\.exe)?["']?\s+(?:--json\s+)?([a-z-]+)(?:\s+([a-z-]+))?/i);
+  if (!m) return s;
+  const sub = (m[1] || "").toLowerCase();
+  const sub2 = (m[2] || "").toLowerCase();
+  if (sub === "page") {
+    const map = {
+      inspect: "Inspection de la page",
+      click: "Clic sur un élément",
+      type: "Saisie de texte",
+      wait: "Attente de la page",
+      scroll: "Défilement de la page",
+      press: "Touche clavier",
+      upload: "Envoi de fichier",
+      navigate: "Navigation dans l'onglet",
+      back: "Page précédente",
+      forward: "Page suivante",
+      select: "Sélection d'option",
+      extract: "Extraction de données",
+    };
+    return map[sub2] || `Interaction page (${sub2 || "..."})`;
+  }
+  const topMap = {
+    tabs: "Liste des onglets",
+    open: "Ouverture d'onglet(s)",
+    close: "Fermeture d'onglet(s)",
+    move: "Déplacement d'onglet(s)",
+    activate: "Activation d'onglet",
+    reload: "Rechargement d'onglet",
+    read: "Lecture de la page",
+    "search-content": "Recherche dans les pages",
+    dedupe: "Déduplication d'onglets",
+    sort: "Tri des onglets",
+    folder: `Dossier (${sub2 || "action"})`,
+    folders: "Liste des dossiers",
+    "switch-ws": "Changement de workspace",
+    workspaces: "Liste des workspaces",
+    downloads: "Téléchargements récents",
+    bookmarks: `Favoris (${sub2 || "action"})`,
+    history: "Historique",
+    screenshot: "Capture d'écran",
+  };
+  return topMap[sub] || s;
+}
+
 function applyMention(item) {
   if (!mentionRange) return;
   const val = els.promptInput.value;
-  const replacement =
-    item.kind === "WS"
-      ? `[Workspace: ${item.label}] `
-      : `[Tab: ${item.label} | id=${item.id}] `;
+  let replacement = "";
+  if (item.kind === "/") {
+    replacement = item.prompt;
+  } else if (item.kind === "WS") {
+    replacement = `[Workspace: ${item.label}] `;
+  } else {
+    replacement = `[Tab: ${item.label} | id=${item.id}] `;
+  }
   const next = val.slice(0, mentionRange.start) + replacement + val.slice(mentionRange.end);
   const cursor = mentionRange.start + replacement.length;
   els.promptInput.value = next;
@@ -712,6 +765,30 @@ function updateMentionSuggestions() {
   if (!currentState) return;
   const pos = els.promptInput.selectionStart;
   const before = els.promptInput.value.slice(0, pos);
+
+  const slashMatch = before.match(/^\/([^\s/]*)$/);
+  if (slashMatch) {
+    const q = slashMatch[1].toLowerCase();
+    mentionRange = { start: 0, end: pos };
+    const items = [];
+    for (const m of currentState.macros || []) {
+      const label = String(m.label || "");
+      const prompt = String(m.prompt || "");
+      if (!q || label.toLowerCase().includes(q) || prompt.toLowerCase().includes(q)) {
+        items.push({
+          kind: "/",
+          label,
+          prompt,
+          display: `${label} — ${prompt.slice(0, 50)}`,
+        });
+      }
+    }
+    mentionCandidates = items.slice(0, 10);
+    mentionSelectedIdx = 0;
+    renderMentionMenu();
+    return;
+  }
+
   const m = before.match(/(^|\s)@([^\s@]*)$/);
   if (!m) {
     hideMentionMenu();

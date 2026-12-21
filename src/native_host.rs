@@ -47,17 +47,18 @@ Quick reference:
 - `"{bin_path}" page click <TAB_ID> <REF|SELECTOR>` | `page type <TAB_ID> <REF|SELECTOR> <TEXT> [--clear] [--enter]`
 - `"{bin_path}" page wait <TAB_ID> [--text TEXT] [--selector SEL] [--timeout 10]` | `page scroll <TAB_ID> <up|down|top|bottom|REF|SEL>` | `page press <TAB_ID> <KEY>`
 - `"{bin_path}" page upload <TAB_ID> <REF|SELECTOR> <FILE_PATH...>` (upload local files to `<input type="file">` or dropzones)
+- `"{bin_path}" page navigate <TAB_ID> <URL>` | `page back <TAB_ID>` | `page forward <TAB_ID>` | `page select <TAB_ID> <REF|SEL> <OPTION>` | `page extract <TAB_ID> [--links] [--tables] [--selector SEL]`
 - `"{bin_path}" switch-ws <WS>` | `unload-ws <WS | --other>` | `ws-create/rename/reorder/delete`
 - `"{bin_path}" open <URL...> [--ws WS] [--folder FOLDER] [--bg] [--pin]`
 - `"{bin_path}" close [<TAB_ID...> | --match TEXT] [--ws WS] [--folder FOLDER] [--dry-run]`
-- `"{bin_path}" activate <TAB_ID>` | `move <TAB_ID...> --to <WS>` | `dedupe [--ws WS] [--dry-run]` | `sort [--ws WS] [--by domain|title|url]`
+- `"{bin_path}" activate <TAB_ID>` | `move <TAB_ID...> --to <WS>` | `dedupe [--ws WS] [--ignore-query] [--dry-run]` | `sort [--ws WS] [--by domain|title|url]`
 - `"{bin_path}" split <TAB_IDS...> [--layout vertical|horizontal|grid]` | `unsplit [<TAB_ID>]`
 - `"{bin_path}" pin/unpin/reload/unload/essential-add/essential-remove <TAB_ID...>`
 - `"{bin_path}" folder create <NAME> [TAB_ID...] [--ws WS] [--parent FOLDER] [--icon EMOJI|URL] [--collapsed]`
 - `"{bin_path}" folder add/remove/rename/icon/move/collapse/expand/unload/delete/export-bookmarks/import-bookmarks`
 - `"{bin_path}" snapshot save/list/show/restore/delete`
 - `"{bin_path}" audio` | `mute [<TAB_ID...> | --all] [--except <ID>] [--unmute]` | `media <play|pause|stop|toggle> [<TAB_ID>]`
-- `"{bin_path}" history [<QUERY>] [--limit 25]` | `closed [--limit 20]` | `reopen [--count 1] [--index N]`
+- `"{bin_path}" history [<QUERY>] [--limit 25]` | `downloads [--limit 20] [--query TEXT]` | `bookmarks search [<QUERY>]` | `bookmarks add <URL> [--title T] [--folder F]` | `closed [--limit 20]` | `reopen [--count 1] [--index N]`
 - `"{bin_path}" screenshot [<TAB_ID>] --out <PATH>` | `containers` | `container-create <NAME>` | `compact [on|off|toggle]` | `export-md [--ws WS]`
 - `"{bin_path}" eval '<JS body returning JSON>' [--arg <JSON>...]` (privileged chrome JS)
 
@@ -636,6 +637,38 @@ pub fn save_prompt_attachments(
     Ok(saved)
 }
 
+pub fn cleanup_old_attachments(max_age_secs: u64) -> usize {
+    let dir = std::env::temp_dir().join("zenctl-attachments");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return 0;
+    };
+    let cutoff = std::time::SystemTime::now()
+        .checked_sub(std::time::Duration::from_secs(max_age_secs));
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let modified = meta.modified().ok();
+        let is_old = match (modified, cutoff) {
+            (Some(m), Some(c)) => m <= c,
+            _ => false,
+        };
+        if is_old {
+            let res = if meta.is_dir() {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+            if res.is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
 fn run_quick_action(host: &str, port: u16, timeout: u64, msg: &Value) -> Result<Value> {
     let action = msg
         .get("action")
@@ -710,6 +743,7 @@ fn validate_mode(mode: &str) -> &str {
 }
 
 pub fn run_native_host(host: String, port: u16, timeout: u64) -> Result<()> {
+    let _ = cleanup_old_attachments(24 * 3600);
     let stdin = io::stdin();
     let mut reader = BufReader::new(stdin.lock());
     let stdout = Arc::new(Mutex::new(io::stdout()));
@@ -1452,5 +1486,16 @@ mod tests {
         let content = std::fs::read_to_string(&saved[0].1).unwrap();
         assert_eq!(content, "hello world");
         let _ = std::fs::remove_dir_all(std::env::temp_dir().join("zenctl-attachments").join(&run_id));
+    }
+
+    #[test]
+    fn cleans_up_old_attachments_with_zero_age() {
+        let run_id = format!("test-cleanup-{}", std::process::id());
+        let dir = std::env::temp_dir().join("zenctl-attachments").join(&run_id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), b"x").unwrap();
+        let removed = cleanup_old_attachments(0);
+        assert!(removed >= 1);
+        assert!(!dir.exists());
     }
 }

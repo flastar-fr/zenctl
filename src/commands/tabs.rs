@@ -596,15 +596,37 @@ pub fn dedupe(
     ws: Option<&str>,
     keep: &str,
     include_pinned: bool,
+    ignore_query: bool,
     dry_run: bool,
 ) -> Result<()> {
     let data = cfg.run_js(
-        r#"
-        const [wsQuery, keepMode, includePinned, dryRun] = arguments;
+        r##"
+        const [wsQuery, keepMode, includePinned, ignoreQuery, dryRun] = arguments;
         const mainWin = getMainWindow();
         const wsId = wsQuery ? resolveWorkspace(mainWin, wsQuery).uuid : null;
         const groups = new Map();
         const wins = getBrowserWindows();
+
+        function normalizeUrlForDedupe(rawUrl) {
+          if (!ignoreQuery) return rawUrl;
+          try {
+            const u = new URL(rawUrl);
+            u.hash = "";
+            const host = u.hostname.toLowerCase();
+            if ((host === "www.youtube.com" || host === "youtube.com" || host === "m.youtube.com") && u.pathname === "/watch") {
+              const v = u.searchParams.get("v");
+              u.search = v ? `?v=${encodeURIComponent(v)}` : "";
+              return u.toString();
+            }
+            u.search = "";
+            if (u.pathname.length > 1 && u.pathname.endsWith("/")) {
+              u.pathname = u.pathname.slice(0, -1);
+            }
+            return u.toString();
+          } catch (_) {
+            return rawUrl.split("#")[0].split("?")[0];
+          }
+        }
 
         for (let i = 0; i < wins.length; i++) {
           const win = wins[i];
@@ -617,7 +639,8 @@ pub fn dedupe(
             let url = "";
             try { url = tab.linkedBrowser?.currentURI?.spec || ""; } catch (_) {}
             if (!url || url === "about:blank") continue;
-            const key = `${tabWsId}\n${url}`;
+            const normUrl = normalizeUrlForDedupe(url);
+            const key = `${tabWsId}\n${normUrl}`;
             if (!groups.has(key)) groups.set(key, []);
             groups.get(key).push({ win, windowIndex: i, tab, url });
           }
@@ -650,9 +673,9 @@ pub fn dedupe(
             }
           }
         }
-        return { dryRun, duplicateGroups, closed };
-        "#,
-        &[json!(ws), json!(keep), json!(include_pinned), json!(dry_run)],
+        return { dryRun, ignoreQuery, duplicateGroups, closed };
+        "##,
+        &[json!(ws), json!(keep), json!(include_pinned), json!(ignore_query), json!(dry_run)],
     )?;
 
     if cfg.json {

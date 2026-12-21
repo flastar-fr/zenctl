@@ -262,6 +262,9 @@ pub enum Command {
         /// Also consider pinned tabs as duplicates
         #[arg(long)]
         include_pinned: bool,
+        /// Ignore query string / fragments (smartly preserves YouTube ?v= video ID)
+        #[arg(long)]
+        ignore_query: bool,
         /// Show which duplicates would be closed without closing them
         #[arg(long)]
         dry_run: bool,
@@ -336,6 +339,22 @@ pub enum Command {
         action: String,
         /// Optional tab ID (defaults to active media tabs)
         tab_id: Option<String>,
+    },
+
+    /// List recent downloads with their local file paths
+    Downloads {
+        /// Maximum number of entries to return
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Optional case-insensitive substring filter on filename, path, or URL
+        #[arg(long)]
+        query: Option<String>,
+    },
+
+    /// Search or add Firefox/Zen bookmarks
+    Bookmarks {
+        #[command(subcommand)]
+        command: BookmarkCommand,
     },
 
     /// Search browsing history
@@ -466,6 +485,30 @@ pub enum Command {
         /// GitHub repository in owner/name format
         #[arg(long, default_value = "flastar-fr/zenctl")]
         repo: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BookmarkCommand {
+    /// Search bookmarks by title or URL (lists recent/all if query is omitted)
+    Search {
+        /// Optional substring filter on title or URL
+        query: Option<String>,
+        /// Maximum number of bookmarks to return
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+    },
+
+    /// Add a bookmark
+    Add {
+        /// HTTP(S) URL to bookmark
+        url: String,
+        /// Optional bookmark title (defaults to URL)
+        #[arg(long)]
+        title: Option<String>,
+        /// Optional bookmark folder title (created if missing; defaults to Other Bookmarks)
+        #[arg(long)]
+        folder: Option<String>,
     },
 }
 
@@ -708,6 +751,54 @@ pub enum PageCommand {
         #[arg(required = true)]
         files: Vec<String>,
     },
+
+    /// Navigate an existing tab to a new HTTP(S) URL (without switching active tab)
+    Navigate {
+        /// Tab ID (from `zenctl tabs`)
+        tab_id: String,
+        /// Destination HTTP(S) URL
+        url: String,
+    },
+
+    /// Go back in tab history
+    Back {
+        /// Tab ID (from `zenctl tabs`)
+        tab_id: String,
+    },
+
+    /// Go forward in tab history
+    Forward {
+        /// Tab ID (from `zenctl tabs`)
+        tab_id: String,
+    },
+
+    /// Select an option in a <select> element by value, label, or unique substring
+    Select {
+        /// Tab ID (from `zenctl tabs`)
+        tab_id: String,
+        /// Element reference (e.g. "1", "[1]", "@1") or CSS selector
+        target: String,
+        /// Option value, exact label, or unique case-insensitive substring
+        option: String,
+    },
+
+    /// Extract structured links, tables, or selector text from a loaded tab
+    Extract {
+        /// Tab ID (from `zenctl tabs`)
+        tab_id: String,
+        /// CSS selector to extract text/HTML summary from
+        #[arg(long)]
+        selector: Option<String>,
+        /// Extract links (text + href)
+        #[arg(long)]
+        links: bool,
+        /// Extract tables (rows of cells)
+        #[arg(long)]
+        tables: bool,
+        /// Maximum number of items to return
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
 }
 
 #[cfg(test)]
@@ -894,6 +985,72 @@ mod tests {
                     ref files
                 }
             } if tab_id == "tab-1" && target == "input[type=file]" && files == &vec!["/tmp/a.png", "/tmp/b.pdf"]
+        ));
+
+        let nav = Cli::try_parse_from([
+            "zenctl", "page", "navigate", "tab-1", "https://example.com",
+        ])
+        .unwrap();
+        assert!(matches!(
+            nav.command,
+            Command::Page {
+                command: PageCommand::Navigate { ref tab_id, ref url }
+            } if tab_id == "tab-1" && url == "https://example.com"
+        ));
+
+        let back = Cli::try_parse_from(["zenctl", "page", "back", "tab-1"]).unwrap();
+        assert!(matches!(
+            back.command,
+            Command::Page {
+                command: PageCommand::Back { ref tab_id }
+            } if tab_id == "tab-1"
+        ));
+
+        let fwd = Cli::try_parse_from(["zenctl", "page", "forward", "tab-1"]).unwrap();
+        assert!(matches!(
+            fwd.command,
+            Command::Page {
+                command: PageCommand::Forward { ref tab_id }
+            } if tab_id == "tab-1"
+        ));
+
+        let sel = Cli::try_parse_from(["zenctl", "page", "select", "tab-1", "3", "France"]).unwrap();
+        assert!(matches!(
+            sel.command,
+            Command::Page {
+                command: PageCommand::Select { ref tab_id, ref target, ref option }
+            } if tab_id == "tab-1" && target == "3" && option == "France"
+        ));
+
+        let ext = Cli::try_parse_from([
+            "zenctl", "page", "extract", "tab-1", "--links", "--limit", "20",
+        ])
+        .unwrap();
+        assert!(matches!(
+            ext.command,
+            Command::Page {
+                command: PageCommand::Extract { ref tab_id, links: true, tables: false, limit: 20, .. }
+            } if tab_id == "tab-1"
+        ));
+
+        let dl = Cli::try_parse_from(["zenctl", "downloads", "--limit", "5", "--query", "pdf"]).unwrap();
+        assert!(matches!(
+            dl.command,
+            Command::Downloads { limit: 5, query: Some(ref q) } if q == "pdf"
+        ));
+
+        let bm = Cli::try_parse_from(["zenctl", "bookmarks", "search", "rust", "--limit", "10"]).unwrap();
+        assert!(matches!(
+            bm.command,
+            Command::Bookmarks {
+                command: BookmarkCommand::Search { query: Some(ref q), limit: 10 }
+            } if q == "rust"
+        ));
+
+        let dedupe = Cli::try_parse_from(["zenctl", "dedupe", "--ignore-query", "--dry-run"]).unwrap();
+        assert!(matches!(
+            dedupe.command,
+            Command::Dedupe { ignore_query: true, dry_run: true, .. }
         ));
     }
 }
