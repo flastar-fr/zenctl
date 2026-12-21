@@ -1,10 +1,3 @@
-const SUGGESTIONS = [
-  "Résume mes workspaces et mes onglets ouverts",
-  "Trouve les onglets en double (sans rien fermer)",
-  "Trie mes onglets par thème et propose des dossiers",
-  "Décharge tous les workspaces sauf l'actif",
-];
-
 const MODE_LABELS = {
   auto: "auto",
   "accept-edits": "accept-edits",
@@ -17,6 +10,8 @@ const els = {
   statusDot: document.getElementById("status-dot"),
   statusMeta: document.getElementById("status-meta"),
   openSidebarBtn: document.getElementById("open-sidebar-btn"),
+  historyBtn: document.getElementById("history-btn"),
+  historyDrawer: document.getElementById("history-drawer"),
   newChatBtn: document.getElementById("new-chat-btn"),
   settingsBtn: document.getElementById("settings-btn"),
   controlsBar: document.getElementById("controls-bar"),
@@ -25,22 +20,33 @@ const els = {
   setDefaultBtn: document.getElementById("set-default-btn"),
   modeSelect: document.getElementById("mode-select"),
   ctxCheckbox: document.getElementById("ctx-checkbox"),
+  customInstructions: document.getElementById("custom-instructions"),
+  macrosEditorList: document.getElementById("macros-editor-list"),
+  macroLabelInput: document.getElementById("macro-label-input"),
+  macroPromptInput: document.getElementById("macro-prompt-input"),
+  macroAddBtn: document.getElementById("macro-add-btn"),
   wsStrip: document.getElementById("ws-strip"),
   banner: document.getElementById("banner"),
   messages: document.getElementById("messages"),
+  mentionMenu: document.getElementById("mention-menu"),
   promptInput: document.getElementById("prompt-input"),
   sendBtn: document.getElementById("send-btn"),
   modelBadge: document.getElementById("model-badge"),
 };
 
 let currentState = null;
+const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
+let groupedModels = [];
+let customSaveTimer = null;
+let mentionCandidates = [];
+let mentionSelectedIdx = 0;
+let mentionRange = null;
 
 function clearNode(node) {
   while (node.firstChild) node.removeChild(node.firstChild);
 }
 
 function appendInlineMarkdown(parent, text) {
-  // Supports inline `code`, **bold**, and *italic* safely via DOM nodes.
   const regex = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*)/g;
   let lastIndex = 0;
   let match;
@@ -79,7 +85,6 @@ function renderMarkdownInto(container, markdown) {
   while (i < lines.length) {
     const line = lines[i];
 
-    // Fenced code block
     if (line.trimStart().startsWith("```")) {
       const buf = [];
       i++;
@@ -87,7 +92,7 @@ function renderMarkdownInto(container, markdown) {
         buf.push(lines[i]);
         i++;
       }
-      i++; // skip closing fence
+      i++;
       const pre = document.createElement("pre");
       const code = document.createElement("code");
       code.textContent = buf.join("\n");
@@ -101,7 +106,6 @@ function renderMarkdownInto(container, markdown) {
       continue;
     }
 
-    // Headings
     const heading = line.match(/^(#{1,3})\s+(.*)$/);
     if (heading) {
       const h = document.createElement(`h${heading[1].length}`);
@@ -111,7 +115,6 @@ function renderMarkdownInto(container, markdown) {
       continue;
     }
 
-    // Unordered list
     if (/^\s*[-*]\s+/.test(line)) {
       const ul = document.createElement("ul");
       while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
@@ -124,7 +127,6 @@ function renderMarkdownInto(container, markdown) {
       continue;
     }
 
-    // Ordered list
     if (/^\s*\d+\.\s+/.test(line)) {
       const ol = document.createElement("ol");
       while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
@@ -137,7 +139,6 @@ function renderMarkdownInto(container, markdown) {
       continue;
     }
 
-    // Paragraph
     const paraLines = [];
     while (
       i < lines.length &&
@@ -156,15 +157,10 @@ function renderMarkdownInto(container, markdown) {
   }
 }
 
-const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
-let groupedModels = [];
-
 function formatFamilyLabel(rawFamily) {
   const trimmed = rawFamily.trim();
   const match = trimmed.match(/^(Gemini|Claude)\s+(.+)$/i);
-  if (match) {
-    return `${match[1]} · ${match[2]}`;
-  }
+  if (match) return `${match[1]} · ${match[2]}`;
   return trimmed;
 }
 
@@ -271,6 +267,10 @@ function renderModels(state) {
   els.modeSelect.value = state.mode;
   els.ctxCheckbox.checked = Boolean(state.includeTabContext);
 
+  if (document.activeElement !== els.customInstructions) {
+    els.customInstructions.value = state.customInstructions || "";
+  }
+
   const isDefault = state.model === state.defaultModel && state.mode === state.defaultMode;
   els.setDefaultBtn.textContent = isDefault ? "★" : "☆";
   els.setDefaultBtn.classList.toggle("is-default", isDefault);
@@ -284,6 +284,77 @@ function renderModels(state) {
       : active.group.label
     : state.model;
   els.modelBadge.textContent = `${badgeModel} · ${MODE_LABELS[state.mode] || state.mode}`;
+}
+
+function renderMacrosEditor(state) {
+  clearNode(els.macrosEditorList);
+  for (const m of state.macros || []) {
+    const row = document.createElement("div");
+    row.className = "macro-row";
+
+    const title = document.createElement("span");
+    title.className = "macro-row-title";
+    title.textContent = m.label;
+
+    const prompt = document.createElement("span");
+    prompt.className = "macro-row-prompt";
+    prompt.textContent = m.prompt;
+    prompt.title = m.prompt;
+
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "icon-btn";
+    del.textContent = "×";
+    del.title = "Supprimer cette macro";
+    del.addEventListener("click", () => {
+      browser.runtime.sendMessage({ type: "delete_macro", id: m.id });
+    });
+
+    row.appendChild(title);
+    row.appendChild(prompt);
+    row.appendChild(del);
+    els.macrosEditorList.appendChild(row);
+  }
+}
+
+function renderHistoryDrawer(state) {
+  clearNode(els.historyDrawer);
+  const convs = state.conversations || [];
+  if (!convs.length) {
+    const empty = document.createElement("div");
+    empty.className = "status-meta";
+    empty.textContent = "Aucune conversation enregistrée.";
+    els.historyDrawer.appendChild(empty);
+    return;
+  }
+  for (const c of convs) {
+    const item = document.createElement("div");
+    item.className = "history-item";
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "history-item-btn";
+    btn.textContent = c.title || "Conversation";
+    btn.title = `${c.title} (${c.messageCount} msg)`;
+    btn.addEventListener("click", () => {
+      browser.runtime.sendMessage({ type: "load_conversation", id: c.id });
+      els.historyDrawer.classList.add("hidden");
+      els.historyBtn.classList.remove("active");
+    });
+
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "icon-btn";
+    del.textContent = "×";
+    del.title = "Supprimer de l'historique";
+    del.addEventListener("click", () => {
+      browser.runtime.sendMessage({ type: "delete_conversation", id: c.id });
+    });
+
+    item.appendChild(btn);
+    item.appendChild(del);
+    els.historyDrawer.appendChild(item);
+  }
 }
 
 function renderHeader(state) {
@@ -323,6 +394,9 @@ function renderBanner(state) {
   } else if (state.hostError) {
     text = state.hostError;
     isError = true;
+  } else if (state.undoNotice) {
+    text = state.undoNotice;
+    isError = false;
   }
 
   if (text) {
@@ -362,8 +436,8 @@ function renderWorkspaces(state) {
   const unloadBtn = document.createElement("button");
   unloadBtn.type = "button";
   unloadBtn.className = "pill";
-  unloadBtn.textContent = "Décharger autres";
-  unloadBtn.title = "Décharger les onglets des autres workspaces";
+  unloadBtn.textContent = "Mettre en veille autres";
+  unloadBtn.title = "Libérer la RAM des autres workspaces sans fermer d'onglets";
   unloadBtn.addEventListener("click", () => {
     browser.runtime.sendMessage({
       type: "quick_action",
@@ -389,16 +463,17 @@ function renderMessages(state) {
 
     const sub = document.createElement("div");
     sub.className = "empty-sub";
-    sub.textContent = "Onglets, workspaces et dossiers — en langage naturel.";
+    sub.textContent = "Onglets, workspaces, dossiers et split views — tape @ pour citer un onglet.";
 
     const sugWrap = document.createElement("div");
     sugWrap.className = "suggestions";
-    for (const s of SUGGESTIONS) {
+    for (const m of state.macros || []) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "suggestion";
-      btn.textContent = s;
-      btn.addEventListener("click", () => sendPrompt(s));
+      btn.textContent = m.label;
+      btn.title = m.prompt;
+      btn.addEventListener("click", () => sendPrompt(m.prompt));
       sugWrap.appendChild(btn);
     }
 
@@ -409,7 +484,8 @@ function renderMessages(state) {
     return;
   }
 
-  for (const msg of state.messages) {
+  for (let idx = 0; idx < state.messages.length; idx++) {
+    const msg = state.messages[idx];
     if (msg.role === "user") {
       const wrap = document.createElement("div");
       wrap.className = "msg msg-user";
@@ -429,7 +505,6 @@ function renderMessages(state) {
       continue;
     }
 
-    // Assistant message
     const wrap = document.createElement("div");
     wrap.className = "msg msg-assistant";
 
@@ -446,7 +521,12 @@ function renderMessages(state) {
         if (stateUpper === "ACTIVE") {
           st.className = "tool-chip-state";
           st.textContent = "…";
-        } else if (stateUpper === "CANCELED" || stateUpper === "CANCELLED" || stateUpper === "ERROR" || stateUpper === "FAILED") {
+        } else if (
+          stateUpper === "CANCELED" ||
+          stateUpper === "CANCELLED" ||
+          stateUpper === "ERROR" ||
+          stateUpper === "FAILED"
+        ) {
           st.className = "tool-chip-state error";
           st.textContent = "✗";
         } else {
@@ -500,7 +580,24 @@ function renderMessages(state) {
       else if (typeof msg.durationSeconds === "number") {
         parts.push(`${msg.durationSeconds.toFixed(1)}s`);
       }
-      meta.textContent = parts.join(" · ");
+      const metaSpan = document.createElement("span");
+      metaSpan.textContent = parts.join(" · ");
+      meta.appendChild(metaSpan);
+
+      const isLastMsg = idx === state.messages.length - 1;
+      const hadTools = Array.isArray(msg.tools) && msg.tools.length > 0;
+      if (isLastMsg && hadTools && !state.isRunning) {
+        const undo = document.createElement("button");
+        undo.type = "button";
+        undo.className = "undo-btn";
+        undo.textContent = "Annuler (restaurer)";
+        undo.title = "Restaurer les onglets fermés depuis le snapshot automatique";
+        undo.addEventListener("click", () => {
+          browser.runtime.sendMessage({ type: "undo_last_run" });
+        });
+        meta.appendChild(undo);
+      }
+
       wrap.appendChild(meta);
     }
 
@@ -528,6 +625,8 @@ function render(state) {
   currentState = state;
   renderHeader(state);
   renderModels(state);
+  renderMacrosEditor(state);
+  renderHistoryDrawer(state);
   renderBanner(state);
   renderWorkspaces(state);
   renderMessages(state);
@@ -539,16 +638,104 @@ function autoResizeInput() {
   els.promptInput.style.height = Math.min(els.promptInput.scrollHeight, 120) + "px";
 }
 
+function hideMentionMenu() {
+  mentionCandidates = [];
+  mentionRange = null;
+  els.mentionMenu.classList.add("hidden");
+  clearNode(els.mentionMenu);
+}
+
+function applyMention(item) {
+  if (!mentionRange) return;
+  const val = els.promptInput.value;
+  const replacement =
+    item.kind === "WS"
+      ? `[Workspace: ${item.label}] `
+      : `[Tab: ${item.label} | id=${item.id}] `;
+  const next = val.slice(0, mentionRange.start) + replacement + val.slice(mentionRange.end);
+  const cursor = mentionRange.start + replacement.length;
+  els.promptInput.value = next;
+  els.promptInput.setSelectionRange(cursor, cursor);
+  hideMentionMenu();
+  autoResizeInput();
+  els.promptInput.focus();
+}
+
+function renderMentionMenu() {
+  clearNode(els.mentionMenu);
+  if (!mentionCandidates.length) {
+    els.mentionMenu.classList.add("hidden");
+    return;
+  }
+  els.mentionMenu.classList.remove("hidden");
+  mentionCandidates.forEach((item, idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "mention-item" + (idx === mentionSelectedIdx ? " selected" : "");
+    const kind = document.createElement("span");
+    kind.className = "mention-kind";
+    kind.textContent = item.kind;
+    const title = document.createElement("span");
+    title.className = "mention-title";
+    title.textContent = item.display;
+    btn.appendChild(kind);
+    btn.appendChild(title);
+    btn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      applyMention(item);
+    });
+    els.mentionMenu.appendChild(btn);
+  });
+}
+
+function updateMentionSuggestions() {
+  if (!currentState) return;
+  const pos = els.promptInput.selectionStart;
+  const before = els.promptInput.value.slice(0, pos);
+  const m = before.match(/(^|\s)@([^\s@]*)$/);
+  if (!m) {
+    hideMentionMenu();
+    return;
+  }
+  const atStart = pos - m[2].length - 1;
+  const q = m[2].toLowerCase();
+  mentionRange = { start: atStart, end: pos };
+
+  const items = [];
+  for (const ws of currentState.workspaces || []) {
+    const name = ws.name || ws.uuid;
+    if (!q || name.toLowerCase().includes(q)) {
+      items.push({ kind: "WS", label: name, id: ws.uuid, display: name });
+    }
+  }
+  for (const t of currentState.tabs || []) {
+    const title = t.title || t.url || t.id;
+    const hay = `${title}\n${t.url || ""}`.toLowerCase();
+    if (!q || hay.includes(q)) {
+      items.push({
+        kind: "TAB",
+        label: title.slice(0, 60),
+        id: t.id,
+        display: `${title} (${t.workspaceName || "-"})`,
+      });
+    }
+    if (items.length >= 10) break;
+  }
+  mentionCandidates = items.slice(0, 10);
+  mentionSelectedIdx = 0;
+  renderMentionMenu();
+}
+
 function sendPrompt(text) {
   const prompt = String(text !== undefined ? text : els.promptInput.value).trim();
   if (!prompt) return;
+  hideMentionMenu();
   els.promptInput.value = "";
   autoResizeInput();
   browser.runtime.sendMessage({ type: "send_prompt", prompt });
   els.promptInput.focus();
 }
 
-// Event listeners
 els.sendBtn.addEventListener("click", () => {
   if (currentState && currentState.isRunning) {
     browser.runtime.sendMessage({ type: "cancel_run" });
@@ -557,8 +744,37 @@ els.sendBtn.addEventListener("click", () => {
   }
 });
 
-els.promptInput.addEventListener("input", autoResizeInput);
+els.promptInput.addEventListener("input", () => {
+  autoResizeInput();
+  updateMentionSuggestions();
+});
+
 els.promptInput.addEventListener("keydown", (ev) => {
+  if (mentionCandidates.length > 0) {
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      mentionSelectedIdx = (mentionSelectedIdx + 1) % mentionCandidates.length;
+      renderMentionMenu();
+      return;
+    }
+    if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      mentionSelectedIdx = (mentionSelectedIdx - 1 + mentionCandidates.length) % mentionCandidates.length;
+      renderMentionMenu();
+      return;
+    }
+    if (ev.key === "Enter" || ev.key === "Tab") {
+      ev.preventDefault();
+      applyMention(mentionCandidates[mentionSelectedIdx]);
+      return;
+    }
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      hideMentionMenu();
+      return;
+    }
+  }
+
   if (ev.key === "Enter" && !ev.shiftKey) {
     ev.preventDefault();
     if (currentState && !currentState.isRunning) {
@@ -569,6 +785,11 @@ els.promptInput.addEventListener("keydown", (ev) => {
 
 els.newChatBtn.addEventListener("click", () => {
   browser.runtime.sendMessage({ type: "new_chat" });
+});
+
+els.historyBtn.addEventListener("click", () => {
+  const hidden = els.historyDrawer.classList.toggle("hidden");
+  els.historyBtn.classList.toggle("active", !hidden);
 });
 
 els.settingsBtn.addEventListener("click", () => {
@@ -610,6 +831,25 @@ els.ctxCheckbox.addEventListener("change", () => {
     type: "set_prefs",
     includeTabContext: els.ctxCheckbox.checked,
   });
+});
+
+els.customInstructions.addEventListener("input", () => {
+  if (customSaveTimer) clearTimeout(customSaveTimer);
+  customSaveTimer = setTimeout(() => {
+    browser.runtime.sendMessage({
+      type: "set_prefs",
+      customInstructions: els.customInstructions.value,
+    });
+  }, 350);
+});
+
+els.macroAddBtn.addEventListener("click", () => {
+  const label = els.macroLabelInput.value.trim();
+  const prompt = els.macroPromptInput.value.trim();
+  if (!label || !prompt) return;
+  els.macroLabelInput.value = "";
+  els.macroPromptInput.value = "";
+  browser.runtime.sendMessage({ type: "add_macro", label, prompt });
 });
 
 if (els.openSidebarBtn) {

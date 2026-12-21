@@ -6,7 +6,9 @@ CLI tool written in Rust to control **Zen Browser** (tabs, workspaces, tab folde
 
 - **Cross-platform `init` & `launch`**: configures Zen Browser to start with `--marionette` and `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1` on Linux (native & Flatpak `.desktop`), Windows (user env + `.lnk` shortcuts), and macOS (LaunchAgent + wrapper), registers the Native Messaging host, and installs idempotent `userChrome.css` / `user.js` tweaks (hides the Marionette robot indicator and makes the extension sidebar smoothly resizable).
 - **Full workspace visibility**: uses `gZenWorkspaces.allStoredTabs` and persistent tab IDs, so unloaded tabs in inactive workspaces are listed and controllable just like active tabs.
-- **Tab folders support**: list, create (including subfolders and custom emoji/URL icons), add/remove tabs, rename, move across workspaces, collapse/expand, unload, and delete (with `--keep-tabs`).
+- **Tab folders & bookmarks**: list, create (including subfolders and custom emoji/URL icons), add/remove tabs, rename, move across workspaces, collapse/expand, unload, delete (with `--keep-tabs`), and export/import with Firefox/Zen bookmarks.
+- **Content reading, split views, dedupe, sort & snapshots**: `read`, `search-content`, `split`/`unsplit`, `essential-add`/`essential-remove`, `dedupe`, `sort`, `ws-create`/`ws-rename`/`ws-reorder`/`ws-delete`, and non-destructive `snapshot save/restore` (plus automatic pre-prompt undo in the extension).
+- **Stdio MCP Server**: `zenctl mcp` exposes 17 Zen tools over JSON-RPC 2.0 (`agy mcp add zenctl -- zenctl mcp`).
 - **AI-friendly**: global `--json` output, deterministic exit codes (`0` ok, `1` error, `2` Marionette unreachable), and full documentation embedded directly in the binary via `zenctl docs`.
 
 ## Quick Start

@@ -16,10 +16,13 @@
         </div>
         <div class="topbar-actions">
           <button id="open-sidebar-btn" class="icon-btn" type="button" title="Ouvrir la sidebar">Sidebar</button>
-          <button id="settings-btn" class="icon-btn" type="button" title="Modèle &amp; mode">Modèle</button>
+          <button id="history-btn" class="icon-btn" type="button" title="Historique des conversations">Hist.</button>
+          <button id="settings-btn" class="icon-btn" type="button" title="Modèle, instructions &amp; macros">Réglages</button>
           <button id="new-chat-btn" class="icon-btn" type="button" title="Nouvelle conversation">+ New</button>
         </div>
       </header>
+
+      <div id="history-drawer" class="drawer hidden"></div>
 
       <div id="controls-bar" class="controls-bar hidden">
         <div class="model-picker">
@@ -44,6 +47,24 @@
             <span>Onglet actif</span>
           </label>
         </div>
+        <div class="custom-section">
+          <label class="field-label" for="custom-instructions">Instructions perso (synchronisées)</label>
+          <textarea
+            id="custom-instructions"
+            class="custom-textarea"
+            rows="2"
+            placeholder="Ex: Ne touche jamais à mes onglets YouTube…"
+          ></textarea>
+        </div>
+        <div class="custom-section">
+          <div class="field-label">Macros rapides</div>
+          <div id="macros-editor-list" class="macros-editor-list"></div>
+          <div class="macro-add-row">
+            <input id="macro-label-input" class="macro-input" type="text" placeholder="Nom" />
+            <input id="macro-prompt-input" class="macro-input grow" type="text" placeholder="Prompt de la macro" />
+            <button id="macro-add-btn" class="icon-btn active" type="button">+</button>
+          </div>
+        </div>
       </div>
 
       <div id="ws-strip" class="ws-strip hidden"></div>
@@ -52,18 +73,19 @@
       <main id="messages" class="messages"></main>
 
       <footer class="composer">
+        <div id="mention-menu" class="mention-menu hidden"></div>
         <div class="composer-row">
           <textarea
             id="prompt-input"
             class="composer-input"
             rows="1"
-            placeholder="Demande à agy… (Entrée)"
+            placeholder="Demande à agy… (@ pour citer un onglet, Entrée)"
           ></textarea>
           <button id="send-btn" class="send-btn" type="button">Envoyer</button>
         </div>
         <div class="composer-foot">
-          <span id="model-badge">Gemini Helium (Medium) · auto</span>
-          <span>Shift+Entrée : saut de ligne</span>
+          <span id="model-badge">Gemini · Helium · Medium · auto</span>
+          <span>@ onglet · Shift+Entrée saut de ligne</span>
         </div>
       </footer>
     </div>

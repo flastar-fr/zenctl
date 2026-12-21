@@ -157,12 +157,16 @@ If a name/substring matches multiple workspaces or folders, `zenctl` returns an 
 - `zenctl switch-ws <WS>` — switch the active workspace.
 - `zenctl unload-ws <WS>` — discard non-selected loaded tabs in `<WS>`.
 - `zenctl unload-ws --other` — discard loaded tabs in all workspaces except the active one.
+- `zenctl ws-create <NAME> [--icon <ICON>] [--container <ID>] [--bg]` — create a new workspace.
+- `zenctl ws-rename <WS> <NEW_NAME>` / `zenctl ws-reorder <WS> <INDEX>` / `zenctl ws-delete <WS>`.
 
 ### Tabs
 - `zenctl tabs [--ws <WS>] [--folder <FOLDER>] [--pinned] [--unloaded] [--active] [--search <TEXT>]`
   - Lists tabs across all workspaces, including unloaded (`pending`) tabs in inactive workspaces.
   - `--folder` includes tabs inside nested subfolders.
   - `--search` performs case-insensitive substring matching on title and URL.
+- `zenctl read <TAB_ID> [--max-chars 12000]` — extract text content from a loaded tab.
+- `zenctl search-content <QUERY> [--ws <WS>] [--max-matches 20]` — search text inside loaded tabs.
 - `zenctl open <URL...> [--ws <WS>] [--folder <FOLDER>] [--bg] [--pin]`
   - Opens one or more URLs.
   - When `--folder` is passed, tabs are placed in the folder's workspace, pinned, and added to the folder.
@@ -175,6 +179,10 @@ If a name/substring matches multiple workspaces or folders, `zenctl` returns an 
   - Switches workspace if needed, reveals collapsed parent folders if needed, selects the tab, and focuses the window.
 - `zenctl move <TAB_ID...> --to <WS>`
   - Moves tabs to `<WS>`. Skips and warns on `zen-essential` tabs (which cannot be moved across workspaces).
+- `zenctl dedupe [--ws <WS>] [--keep first|last] [--include-pinned] [--dry-run]` — close duplicate URLs.
+- `zenctl sort [--ws <WS>] [--by domain|title|url] [--reverse]` — sort unpinned non-folder tabs.
+- `zenctl split <TAB_ID_1> <TAB_ID_2...> [--layout vertical|horizontal|grid]` / `zenctl unsplit [<TAB_ID>]` — manage Zen split views.
+- `zenctl essential-add <TAB_ID...>` / `zenctl essential-remove <TAB_ID...> [--keep-pinned]` — manage Zen Essentials.
 - `zenctl pin <TAB_ID...>` / `zenctl unpin <TAB_ID...>`
 - `zenctl reload <TAB_ID...> [--bypass-cache]`
 - `zenctl unload <TAB_ID...>` — discards tabs from memory.
@@ -200,6 +208,16 @@ If a name/substring matches multiple workspaces or folders, `zenctl` returns an 
   - Discards non-selected tabs inside the folder and collapses it.
 - `zenctl folder delete <FOLDER> [--keep-tabs]`
   - **Warning**: without `--keep-tabs`, deleting a folder **closes all tabs inside it**. Pass `--keep-tabs` to unpack the tabs first.
+- `zenctl folder export-bookmarks <FOLDER> [--parent-title <TITLE>]` — export a Zen folder into a Firefox/Zen bookmark folder.
+- `zenctl folder import-bookmarks <BOOKMARK_FOLDER> [--ws <WS>] [--name <NAME>]` — open a bookmark folder into a new Zen tab folder.
+
+### Snapshots & Undo
+- `zenctl snapshot save [<NAME>]` — save a snapshot of all workspaces, folders, and tabs.
+- `zenctl snapshot list` / `show <NAME>` / `delete <NAME>`.
+- `zenctl snapshot restore <NAME> [--ws <WS>]` — non-destructively reopen missing tabs and folders from a snapshot.
+
+### MCP Server
+- `zenctl mcp` — run as a stdio Model Context Protocol (MCP) server exposing 17 Zen tools (`zen_status`, `zen_read_tab`, `zen_search_content`, `zen_dedupe_tabs`, `zen_sort_tabs`, `zen_split_tabs`, `zen_snapshot`, etc.).
 
 ### Privileged JavaScript Escape Hatch
 - `zenctl eval '<JS body>' [--arg <JSON>...]`

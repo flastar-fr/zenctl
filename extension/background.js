@@ -1,6 +1,30 @@
 const HOST_NAME = "io.zenctl.host";
 const DEFAULT_MODEL = "gemini-helium-medium";
 const DEFAULT_MODE = "auto";
+const MAX_HISTORY_CONVS = 20;
+
+const DEFAULT_MACROS = [
+  {
+    id: "macro-summary",
+    label: "Résumer workspaces",
+    prompt: "Résume mes workspaces et mes onglets ouverts",
+  },
+  {
+    id: "macro-dupes",
+    label: "Chercher doublons",
+    prompt: "Trouve les onglets en double (sans rien fermer)",
+  },
+  {
+    id: "macro-sort",
+    label: "Trier en dossiers",
+    prompt: "Trie mes onglets non épinglés par thème et propose des dossiers",
+  },
+  {
+    id: "macro-read",
+    label: "Résumer onglet actif",
+    prompt: "Lis le contenu de l'onglet actif avec zenctl read et résume-le en 5 points",
+  },
+];
 
 const FALLBACK_MODELS = [
   { id: "gemini-helium-medium", label: "Gemini Helium (Medium)" },
@@ -22,16 +46,22 @@ const state = {
   marionetteReachable: false,
   zenStatus: null,
   workspaces: [],
+  tabs: [],
   models: FALLBACK_MODELS.slice(),
   defaultModel: DEFAULT_MODEL,
   defaultMode: DEFAULT_MODE,
   model: DEFAULT_MODEL,
   mode: DEFAULT_MODE,
   includeTabContext: true,
+  customInstructions: "",
+  macros: DEFAULT_MACROS.slice(),
+  conversations: [],
+  localChatId: `chat-${Date.now()}`,
   conversationId: null,
   messages: [],
   isRunning: false,
   activeRunId: null,
+  undoNotice: null,
 };
 
 let port = null;
@@ -47,39 +77,61 @@ function publicState() {
     marionetteReachable: state.marionetteReachable,
     zenStatus: state.zenStatus,
     workspaces: state.workspaces,
+    tabs: state.tabs,
     models: state.models,
     defaultModel: state.defaultModel,
     defaultMode: state.defaultMode,
     model: state.model,
     mode: state.mode,
     includeTabContext: state.includeTabContext,
+    customInstructions: state.customInstructions,
+    macros: state.macros,
+    conversations: state.conversations.map((c) => ({
+      id: c.id,
+      conversationId: c.conversationId,
+      title: c.title,
+      model: c.model,
+      updatedAt: c.updatedAt,
+      messageCount: Array.isArray(c.messages) ? c.messages.length : 0,
+    })),
+    localChatId: state.localChatId,
     conversationId: state.conversationId,
     messages: state.messages,
     isRunning: state.isRunning,
     activeRunId: state.activeRunId,
+    undoNotice: state.undoNotice,
   };
 }
 
 function broadcast() {
-  browser.runtime.sendMessage({ type: "state_update", state: publicState() }).catch(() => {
-    // No popup/sidebar currently open.
-  });
+  browser.runtime.sendMessage({ type: "state_update", state: publicState() }).catch(() => {});
 }
 
 async function loadPrefs() {
-  const keys = ["defaultModel", "defaultMode", "model", "mode", "includeTabContext"];
+  const syncKeys = [
+    "defaultModel",
+    "defaultMode",
+    "model",
+    "mode",
+    "includeTabContext",
+    "customInstructions",
+    "macros",
+  ];
   let saved = {};
   try {
     if (browser.storage.sync) {
-      saved = (await browser.storage.sync.get(keys)) || {};
+      saved = (await browser.storage.sync.get(syncKeys)) || {};
     }
   } catch (_) {}
   try {
-    const localSaved = (await browser.storage.local.get(keys)) || {};
-    for (const key of keys) {
+    const localSaved = (await browser.storage.local.get([...syncKeys, "conversations"])) || {};
+    for (const key of syncKeys) {
       if (saved[key] === undefined && localSaved[key] !== undefined) {
         saved[key] = localSaved[key];
       }
+    }
+    if (Array.isArray(localSaved.conversations)) {
+      state.conversations = localSaved.conversations;
     }
   } catch (_) {}
 
@@ -108,6 +160,12 @@ async function loadPrefs() {
   if (typeof saved.includeTabContext === "boolean") {
     state.includeTabContext = saved.includeTabContext;
   }
+  if (typeof saved.customInstructions === "string") {
+    state.customInstructions = saved.customInstructions;
+  }
+  if (Array.isArray(saved.macros) && saved.macros.length > 0) {
+    state.macros = saved.macros;
+  }
 }
 
 async function savePrefs() {
@@ -115,6 +173,8 @@ async function savePrefs() {
     defaultModel: state.defaultModel,
     defaultMode: state.defaultMode,
     includeTabContext: state.includeTabContext,
+    customInstructions: state.customInstructions,
+    macros: state.macros,
   };
   try {
     if (browser.storage.sync) {
@@ -124,6 +184,35 @@ async function savePrefs() {
   try {
     await browser.storage.local.set(prefs);
   } catch (_) {}
+}
+
+async function saveConversations() {
+  try {
+    await browser.storage.local.set({ conversations: state.conversations });
+  } catch (_) {}
+}
+
+function recordCurrentConversation() {
+  if (!state.messages.length) return;
+  const firstUser = state.messages.find((m) => m.role === "user");
+  const title = firstUser
+    ? firstUser.text.replace(/\s+/g, " ").trim().slice(0, 60)
+    : "Conversation";
+  const snapshot = {
+    id: state.localChatId,
+    conversationId: state.conversationId,
+    title,
+    model: state.model,
+    mode: state.mode,
+    updatedAt: Date.now(),
+    messages: state.messages.map((m) => ({
+      ...m,
+      streaming: false,
+    })),
+  };
+  const rest = state.conversations.filter((c) => c.id !== state.localChatId);
+  state.conversations = [snapshot, ...rest].slice(0, MAX_HISTORY_CONVS);
+  saveConversations();
 }
 
 if (browser.storage && browser.storage.onChanged) {
@@ -158,6 +247,14 @@ if (browser.storage && browser.storage.onChanged) {
       state.includeTabContext = changes.includeTabContext.newValue;
       updated = true;
     }
+    if (changes.customInstructions && typeof changes.customInstructions.newValue === "string") {
+      state.customInstructions = changes.customInstructions.newValue;
+      updated = true;
+    }
+    if (changes.macros && Array.isArray(changes.macros.newValue)) {
+      state.macros = changes.macros.newValue;
+      updated = true;
+    }
     if (updated) broadcast();
   });
 }
@@ -170,7 +267,8 @@ function ensurePort() {
     state.hostError = null;
     port.onMessage.addListener(handleHostMessage);
     port.onDisconnect.addListener((p) => {
-      const err = (p && p.error && p.error.message) ||
+      const err =
+        (p && p.error && p.error.message) ||
         (browser.runtime.lastError && browser.runtime.lastError.message) ||
         "Native host disconnected";
       port = null;
@@ -183,6 +281,7 @@ function ensurePort() {
     });
     port.postMessage({ type: "ping", id: "init-ping" });
     port.postMessage({ type: "list_models", id: "init-models" });
+    port.postMessage({ type: "list_tabs", id: "init-tabs" });
     broadcast();
     return port;
   } catch (err) {
@@ -229,6 +328,7 @@ function finishActiveAssistant(status, errorText = null) {
   }
   state.isRunning = false;
   state.activeRunId = null;
+  recordCurrentConversation();
 }
 
 function handleHostMessage(msg) {
@@ -253,6 +353,13 @@ function handleHostMessage(msg) {
       broadcast();
       break;
 
+    case "tabs_list":
+      if (Array.isArray(msg.tabs)) {
+        state.tabs = msg.tabs;
+      }
+      broadcast();
+      break;
+
     case "models":
       if (Array.isArray(msg.models) && msg.models.length > 0) {
         state.models = msg.models;
@@ -271,8 +378,21 @@ function handleHostMessage(msg) {
         if (msg.status !== undefined) state.zenStatus = msg.status || null;
         if (Array.isArray(msg.workspaces)) state.workspaces = msg.workspaces;
         state.marionetteReachable = true;
+        sendHost({ type: "list_tabs", id: `tabs-${Date.now()}` });
       } else if (msg.error) {
         state.hostError = msg.error;
+      }
+      broadcast();
+      break;
+
+    case "undo_result":
+      if (msg.ok) {
+        if (msg.status !== undefined) state.zenStatus = msg.status || null;
+        if (Array.isArray(msg.workspaces)) state.workspaces = msg.workspaces;
+        state.undoNotice = `Restauré ${msg.restoredCount ?? 0} onglet(s) depuis le snapshot précédent.`;
+        sendHost({ type: "list_tabs", id: `tabs-${Date.now()}` });
+      } else {
+        state.undoNotice = `Annulation impossible : ${msg.error || "erreur"}`;
       }
       broadcast();
       break;
@@ -347,6 +467,8 @@ function handleHostMessage(msg) {
         state.isRunning = false;
         state.activeRunId = null;
       }
+      recordCurrentConversation();
+      sendHost({ type: "list_tabs", id: `tabs-${Date.now()}` });
       broadcast();
       break;
     }
@@ -361,6 +483,7 @@ function handleHostMessage(msg) {
         state.isRunning = false;
         state.activeRunId = null;
       }
+      recordCurrentConversation();
       broadcast();
       break;
     }
@@ -375,6 +498,7 @@ function handleHostMessage(msg) {
           state.isRunning = false;
           state.activeRunId = null;
         }
+        recordCurrentConversation();
       } else {
         state.hostError = msg.message || "Unknown error";
       }
@@ -404,9 +528,7 @@ async function captureActiveTabContext() {
         if (Array.isArray(res) && typeof res[0] === "string" && res[0].trim()) {
           ctx.selection = res[0].trim().slice(0, 4000);
         }
-      } catch (_) {
-        // Ignore pages where script injection is disallowed.
-      }
+      } catch (_) {}
     }
     return ctx;
   } catch (_) {
@@ -420,6 +542,7 @@ async function handleSendPrompt(rawPrompt) {
 
   const runId = `run-${Date.now()}-${++runCounter}`;
   const context = state.includeTabContext ? await captureActiveTabContext() : null;
+  state.undoNotice = null;
 
   state.messages.push({
     role: "user",
@@ -452,6 +575,7 @@ async function handleSendPrompt(rawPrompt) {
     model: state.model,
     mode: state.mode,
     conversationId: state.conversationId,
+    customInstructions: state.customInstructions,
     context,
   });
 
@@ -473,6 +597,7 @@ browser.runtime.onMessage.addListener((msg) => {
 
     case "refresh_status":
       sendHost({ type: "ping", id: `ping-${Date.now()}` });
+      sendHost({ type: "list_tabs", id: `tabs-${Date.now()}` });
       return Promise.resolve({ ok: true });
 
     case "refresh_models":
@@ -501,18 +626,68 @@ browser.runtime.onMessage.addListener((msg) => {
       return Promise.resolve(publicState());
 
     case "set_prefs":
-      if (typeof msg.model === "string" && msg.model.trim()) {
-        state.model = msg.model;
-      }
+      if (typeof msg.model === "string" && msg.model.trim()) state.model = msg.model;
       if (typeof msg.mode === "string" && ["auto", "accept-edits", "plan"].includes(msg.mode)) {
         state.mode = msg.mode;
       }
       if (typeof msg.includeTabContext === "boolean") {
         state.includeTabContext = msg.includeTabContext;
       }
+      if (typeof msg.customInstructions === "string") {
+        state.customInstructions = msg.customInstructions;
+      }
+      if (Array.isArray(msg.macros)) {
+        state.macros = msg.macros;
+      }
       savePrefs();
       broadcast();
       return Promise.resolve(publicState());
+
+    case "add_macro": {
+      const label = String(msg.label || "").trim();
+      const prompt = String(msg.prompt || "").trim();
+      if (label && prompt) {
+        state.macros = [
+          ...state.macros,
+          { id: `macro-${Date.now()}`, label, prompt },
+        ];
+        savePrefs();
+        broadcast();
+      }
+      return Promise.resolve(publicState());
+    }
+
+    case "delete_macro": {
+      state.macros = state.macros.filter((m) => m.id !== msg.id);
+      savePrefs();
+      broadcast();
+      return Promise.resolve(publicState());
+    }
+
+    case "load_conversation": {
+      const found = state.conversations.find((c) => c.id === msg.id);
+      if (found && !state.isRunning) {
+        state.localChatId = found.id;
+        state.conversationId = found.conversationId || null;
+        state.messages = Array.isArray(found.messages) ? found.messages.slice() : [];
+        state.model = found.model || state.defaultModel;
+        state.mode = found.mode || state.defaultMode;
+        state.undoNotice = null;
+        broadcast();
+      }
+      return Promise.resolve(publicState());
+    }
+
+    case "delete_conversation": {
+      state.conversations = state.conversations.filter((c) => c.id !== msg.id);
+      saveConversations();
+      broadcast();
+      return Promise.resolve(publicState());
+    }
+
+    case "undo_last_run":
+      sendHost({ type: "restore_last_snapshot", id: `undo-${Date.now()}` });
+      return Promise.resolve({ ok: true });
 
     case "send_prompt":
       return handleSendPrompt(msg.prompt);
@@ -527,6 +702,7 @@ browser.runtime.onMessage.addListener((msg) => {
       if (state.isRunning && state.activeRunId) {
         sendHost({ type: "cancel", id: state.activeRunId });
       }
+      state.localChatId = `chat-${Date.now()}`;
       state.messages = [];
       state.conversationId = null;
       state.model = state.defaultModel;
@@ -534,6 +710,7 @@ browser.runtime.onMessage.addListener((msg) => {
       state.isRunning = false;
       state.activeRunId = null;
       state.hostError = null;
+      state.undoNotice = null;
       broadcast();
       return Promise.resolve(publicState());
 
