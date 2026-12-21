@@ -41,7 +41,6 @@ Workspaces:
 Tabs:
   zenctl open <URL...> [--ws WS] [--folder FOLDER] [--bg] [--pin]
   zenctl close [<TAB_ID...> | --match TEXT] [--ws WS] [--folder FOLDER] [--dry-run]
-  zenctl dedupe [--ws WS] [--ignore-query] [--dry-run]
   zenctl downloads [--limit 20] [--query TEXT] | bookmarks search [<QUERY>] | bookmarks add <URL> [--title T] [--folder F]
   zenctl activate <TAB_ID>
   zenctl move <TAB_ID...> --to <WS>
@@ -241,9 +240,8 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
             ws,
             keep,
             include_pinned,
-            ignore_query,
             dry_run,
-        } => tabs::dedupe(cfg, ws.as_deref(), &keep, include_pinned, ignore_query, dry_run),
+        } => tabs::dedupe(cfg, ws.as_deref(), &keep, include_pinned, dry_run),
         Command::Sort { ws, by, reverse } => tabs::sort(cfg, ws.as_deref(), &by, reverse),
         Command::Split { tab_ids, layout } => tabs::split(cfg, &tab_ids, &layout),
         Command::Unsplit { tab_id } => tabs::unsplit(cfg, tab_id.as_deref()),

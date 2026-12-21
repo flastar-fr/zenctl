@@ -51,7 +51,7 @@ Quick reference:
 - `"{bin_path}" switch-ws <WS>` | `unload-ws <WS | --other>` | `ws-create/rename/reorder/delete`
 - `"{bin_path}" open <URL...> [--ws WS] [--folder FOLDER] [--bg] [--pin]`
 - `"{bin_path}" close [<TAB_ID...> | --match TEXT] [--ws WS] [--folder FOLDER] [--dry-run]`
-- `"{bin_path}" activate <TAB_ID>` | `move <TAB_ID...> --to <WS>` | `dedupe [--ws WS] [--ignore-query] [--dry-run]` | `sort [--ws WS] [--by domain|title|url]`
+- `"{bin_path}" activate <TAB_ID>` | `move <TAB_ID...> --to <WS>` | `dedupe [--ws WS] [--dry-run]` | `sort [--ws WS] [--by domain|title|url]`
 - `"{bin_path}" split <TAB_IDS...> [--layout vertical|horizontal|grid]` | `unsplit [<TAB_ID>]`
 - `"{bin_path}" pin/unpin/reload/unload/essential-add/essential-remove <TAB_ID...>`
 - `"{bin_path}" folder create <NAME> [TAB_ID...] [--ws WS] [--parent FOLDER] [--icon EMOJI|URL] [--collapsed]`

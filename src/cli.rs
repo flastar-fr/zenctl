@@ -262,9 +262,6 @@ pub enum Command {
         /// Also consider pinned tabs as duplicates
         #[arg(long)]
         include_pinned: bool,
-        /// Ignore query string / fragments (smartly preserves YouTube ?v= video ID)
-        #[arg(long)]
-        ignore_query: bool,
         /// Show which duplicates would be closed without closing them
         #[arg(long)]
         dry_run: bool,
@@ -1045,12 +1042,6 @@ mod tests {
             Command::Bookmarks {
                 command: BookmarkCommand::Search { query: Some(ref q), limit: 10 }
             } if q == "rust"
-        ));
-
-        let dedupe = Cli::try_parse_from(["zenctl", "dedupe", "--ignore-query", "--dry-run"]).unwrap();
-        assert!(matches!(
-            dedupe.command,
-            Command::Dedupe { ignore_query: true, dry_run: true, .. }
         ));
     }
 }

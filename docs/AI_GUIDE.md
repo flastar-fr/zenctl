@@ -231,7 +231,6 @@ If a name/substring matches multiple workspaces or folders, `zenctl` returns an 
 - `zenctl history [<QUERY>] [--limit 25]` — search browsing history.
 - `zenctl downloads [--limit 20] [--query <TEXT>]` — list recent downloads with their local file paths.
 - `zenctl bookmarks search [<QUERY>] [--limit 30]` / `zenctl bookmarks add <URL> [--title <T>] [--folder <F>]` — search or add bookmarks.
-- `zenctl dedupe [--ws <WS>] [--keep first|last] [--include-pinned] [--ignore-query] [--dry-run]` — close duplicate tabs (`--ignore-query` ignores query/fragments while preserving YouTube `?v=`).
 - `zenctl closed [--limit 20]` / `zenctl reopen [--count 1] [--index <N>]` — inspect and reopen recently closed tabs.
 - `zenctl screenshot [<TAB_ID>] --out <PATH> [--scale 1.0]` — capture a PNG screenshot of a loaded tab.
 - `zenctl containers` / `zenctl container-create <NAME> [--color blue] [--icon circle]` — list/create Multi-Account Containers (also pass `--container <NAME|ID>` to `zenctl open`).
