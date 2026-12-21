@@ -33,7 +33,8 @@ IMPORTANT execution rules:
 2. A fresh live snapshot of all current workspaces, folders, and tabs is already included below — use those exact IDs directly instead of re-listing tabs or writing Python scripts, unless you need updated state after making changes.
 3. Execute the user's request directly in as few commands as possible (you can pass many tab IDs to a single `"{bin_path}" close <id1> <id2> ...` or `move` or `folder` call).
 4. Only use `--dry-run` when the user asks to preview/check before closing; when the user explicitly asks to close tabs, close them directly.
-5. Always end with a concise confirmation message in the user's language (French if the user writes in French) summarizing what was done.
+5. NEVER close, move, unload, or unpin pinned tabs (flags containing 'P') or essential tabs (flags containing 'E') unless the user explicitly asks to include pinned/essential tabs or explicitly names that specific tab.
+6. Always end with a concise confirmation message in the user's language (French if the user writes in French) summarizing what was done.
 
 Quick reference:
 - `"{bin_path}" --json status | workspaces | folders [--ws WS] | tabs [--ws WS] [--folder FOLDER] [--search TEXT]`
@@ -1111,6 +1112,7 @@ mod tests {
         );
         assert!(composed.contains("\"/home/user/progs/zenctl\""));
         assert!(composed.contains("Live Zen Browser snapshot:"));
+        assert!(composed.contains("NEVER close, move, unload, or unpin pinned tabs"));
         assert!(composed.contains("Ferme Dux"));
     }
 }

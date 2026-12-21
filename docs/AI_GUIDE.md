@@ -250,6 +250,7 @@ zenctl eval 'const [prefix] = arguments; return listAllTabs().filter(t => t.url.
 - Always preview bulk closures with `close --dry-run` first.
 - Remember that `folder delete <FOLDER>` **closes its tabs** unless `--keep-tabs` is passed.
 - Essential tabs (`"essential": true`) cannot be moved across workspaces; `move` skips them with a warning.
+- Never close, move, unload, or unpin pinned (`"pinned": true`) or essential (`"essential": true`) tabs unless the user explicitly asks to include them or names that specific tab.
 - Do not call `eval` with destructive actions without inspecting affected tabs first.
 
 ---
