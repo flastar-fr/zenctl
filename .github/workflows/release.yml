@@ -27,8 +27,8 @@ jobs:
       current_version: ${{ steps.get_ver.outputs.version }}
 
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Get Current Version
         id: get_ver
@@ -47,7 +47,7 @@ jobs:
           cp ${{ matrix.original_bin }} staging/${{ matrix.asset_name }}
 
       - name: Upload Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.asset_name }}
           path: staging/${{ matrix.asset_name }}
@@ -57,7 +57,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
@@ -97,7 +97,7 @@ jobs:
 
             if [ -n "$AMO_JWT_ISSUER" ] && [ -n "$AMO_JWT_SECRET" ]; then
               echo "Changes detected in extension/ (last tag: ${LAST_TAG:-none}); signing v$VER on AMO..."
-              if npx --yes web-ext sign \
+              if npx --yes web-ext@10.10.0 sign \
                 --source-dir extension \
                 --artifacts-dir staging/signed \
                 --channel=unlisted \
@@ -154,14 +154,14 @@ jobs:
           fi
 
       - name: Upload Zen Extension Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: zenctl-extension.xpi
           path: staging/zenctl-extension.xpi
           if-no-files-found: ignore
 
       - name: Upload Extension Update Manifest
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: updates.json
           path: staging/updates.json
@@ -173,17 +173,22 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: ./all-artifacts
           merge-multiple: true
 
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          (cd all-artifacts && sha256sum * > SHA256SUMS)
+
       - name: Create Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
         with:
           tag_name: v${{ needs.build.outputs.current_version }}
           name: Release v${{ needs.build.outputs.current_version }}
@@ -192,14 +197,21 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install Rust for bumping
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Bump Version for next cycle
         run: |
-          cargo install cargo-edit
-          cargo set-version --bump patch
-
-          NEW_V=$(grep '^version =' Cargo.toml | cut -d '"' -f 2)
+          NEW_V=$(python3 -c '
+          import pathlib, re
+          p = pathlib.Path("Cargo.toml")
+          txt = p.read_text(encoding="utf-8")
+          m = re.search(r"^version = \"(\d+)\.(\d+)\.(\d+)\"", txt, re.M)
+          assert m, "version not found in Cargo.toml"
+          new_v = f"{m.group(1)}.{m.group(2)}.{int(m.group(3)) + 1}"
+          p.write_text(txt[:m.start(1)] + new_v + txt[m.end(3):], encoding="utf-8")
+          print(new_v)
+          ')
+          cargo update --workspace
 
           NEW_V="$NEW_V" python3 -c '
           import json, os, pathlib

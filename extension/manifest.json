@@ -3,6 +3,7 @@
   "name": "Zenctl AI",
   "version": "0.1.9",
   "description": "Control Zen Browser tabs, workspaces, and folders via agy and zenctl.",
+  "content_security_policy": "script-src 'self'; object-src 'self'",
   "browser_specific_settings": {
     "gecko": {
       "id": "zenctl@flastar.dev",
