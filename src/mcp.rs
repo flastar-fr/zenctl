@@ -1,13 +1,14 @@
 use crate::commands::extras::decode_base64;
 use crate::commands::snapshots::{restore_snapshot_internal, save_snapshot_internal};
 use crate::commands::ConnConfig;
-use crate::js::icon_to_href;
-use anyhow::Result;
+use crate::js::{icon_to_href, validate_open_url};
+use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Component, Path, PathBuf};
 
-fn mcp_tools() -> Value {
-    json!([
+fn mcp_tools(allow_eval: bool) -> Value {
+    let mut tools = json!([
         {
             "name": "zen_status",
             "description": "Check Zen Browser connection and return version, window, workspace, folder, and tab counts.",
@@ -276,23 +277,99 @@ fn mcp_tools() -> Value {
                     "folder": { "type": "string" }
                 }
             }
-        },
-        {
-            "name": "zen_eval",
-            "description": "Execute async JavaScript in Zen's privileged chrome context (win, gBrowser, gZenWorkspaces, gZenFolders, Services).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "js": { "type": "string" },
-                    "args": { "type": "array", "items": {} }
-                },
-                "required": ["js"]
-            }
         }
-    ])
+    ]);
+    if allow_eval {
+        if let Value::Array(ref mut arr) = tools {
+            arr.push(json!({
+                "name": "zen_eval",
+                "description": "Execute async JavaScript in Zen's privileged chrome context (win, gBrowser, gZenWorkspaces, gZenFolders, Services).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "js": { "type": "string" },
+                        "args": { "type": "array", "items": {} }
+                    },
+                    "required": ["js"]
+                }
+            }));
+        }
+    }
+    tools
 }
 
-fn call_tool(cfg: &ConnConfig, name: &str, args: &Value) -> anyhow::Result<Value> {
+fn screenshots_dir() -> Result<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .ok_or_else(|| anyhow::anyhow!("LOCALAPPDATA environment variable is not set"))?;
+        return Ok(base.join("zenctl").join("screenshots"));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let base = std::env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+            .ok_or_else(|| anyhow::anyhow!("HOME environment variable is not set"))?;
+        Ok(base.join("zenctl").join("screenshots"))
+    }
+}
+
+fn resolve_safe_screenshot_path(raw: &str) -> Result<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("outPath cannot be empty");
+    }
+    if !trimmed.to_ascii_lowercase().ends_with(".png") {
+        bail!("outPath must end with .png");
+    }
+    let p = Path::new(trimmed);
+    if p.components().any(|c| matches!(c, Component::ParentDir)) {
+        bail!("outPath cannot contain '..' path traversal components");
+    }
+
+    let allowed_screenshots = screenshots_dir()?;
+    if !p.is_absolute() {
+        return Ok(allowed_screenshots.join(p));
+    }
+
+    let temp_dir = std::env::temp_dir();
+    let canon_temp = std::fs::canonicalize(&temp_dir).unwrap_or_else(|_| temp_dir.clone());
+    let canon_shots =
+        std::fs::canonicalize(&allowed_screenshots).unwrap_or_else(|_| allowed_screenshots.clone());
+
+    let parent = p
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Invalid screenshot path"))?;
+    let file_name = p
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("Invalid screenshot file name"))?;
+    let resolved_parent = if parent.exists() {
+        std::fs::canonicalize(parent)?
+    } else {
+        parent.to_path_buf()
+    };
+    let candidate = resolved_parent.join(file_name);
+
+    if candidate.starts_with(&temp_dir)
+        || candidate.starts_with(&canon_temp)
+        || candidate.starts_with(&allowed_screenshots)
+        || candidate.starts_with(&canon_shots)
+    {
+        return Ok(candidate);
+    }
+
+    bail!(
+        "Refusing to write screenshot outside {} or {}: {}",
+        temp_dir.display(),
+        allowed_screenshots.display(),
+        p.display()
+    )
+}
+
+fn call_tool(cfg: &ConnConfig, name: &str, args: &Value, allow_eval: bool) -> anyhow::Result<Value> {
     match name {
         "zen_status" => Ok(cfg.run_js(
             r#"
@@ -421,7 +498,15 @@ fn call_tool(cfg: &ConnConfig, name: &str, args: &Value) -> anyhow::Result<Value
                 &[json!(query), ws, json!(max_matches)],
             )?)
         }
-        "zen_open_tabs" => Ok(cfg.run_js(
+        "zen_open_tabs" => {
+            if let Some(urls) = args.get("urls").and_then(Value::as_array) {
+                for u in urls {
+                    if let Some(s) = u.as_str() {
+                        validate_open_url(s)?;
+                    }
+                }
+            }
+            Ok(cfg.run_js(
             r#"
             const [urls, wsQ, fQ, bg, pin] = arguments;
             const win = getMainWindow();
@@ -451,7 +536,8 @@ fn call_tool(cfg: &ConnConfig, name: &str, args: &Value) -> anyhow::Result<Value
                 json!(args.get("background").and_then(Value::as_bool).unwrap_or(false)),
                 json!(args.get("pin").and_then(Value::as_bool).unwrap_or(false)),
             ],
-        )?),
+        )?)
+        }
         "zen_close_tabs" => Ok(cfg.run_js(
             r#"
             const [tabIds, match, wsQ, dryRun] = arguments;
@@ -804,6 +890,7 @@ fn call_tool(cfg: &ConnConfig, name: &str, args: &Value) -> anyhow::Result<Value
         "zen_screenshot" => {
             let tab_id = args.get("tabId").cloned().unwrap_or(Value::Null);
             let out_path = args.get("outPath").and_then(Value::as_str).unwrap_or("");
+            let safe_path = resolve_safe_screenshot_path(out_path)?;
             let scale = args.get("scale").and_then(Value::as_f64).unwrap_or(1.0);
             let data = cfg.run_js(
                 r#"
@@ -824,8 +911,11 @@ fn call_tool(cfg: &ConnConfig, name: &str, args: &Value) -> anyhow::Result<Value
                 &[tab_id, json!(scale)],
             )?;
             let bytes = decode_base64(data["base64"].as_str().unwrap_or(""))?;
-            std::fs::write(out_path, &bytes)?;
-            Ok(json!({ "path": out_path, "width": data["width"], "height": data["height"], "bytes": bytes.len() }))
+            if let Some(parent) = safe_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&safe_path, &bytes)?;
+            Ok(json!({ "path": safe_path.display().to_string(), "width": data["width"], "height": data["height"], "bytes": bytes.len() }))
         }
         "zen_containers" => Ok(cfg.run_js(
             r#"
@@ -880,6 +970,9 @@ fn call_tool(cfg: &ConnConfig, name: &str, args: &Value) -> anyhow::Result<Value
             ],
         )?),
         "zen_eval" => {
+            if !allow_eval {
+                bail!("zen_eval is disabled by default; start `zenctl mcp --allow-eval` to enable it");
+            }
             let js = args.get("js").and_then(Value::as_str).unwrap_or("");
             let eval_args = args
                 .get("args")
@@ -900,7 +993,7 @@ fn call_tool(cfg: &ConnConfig, name: &str, args: &Value) -> anyhow::Result<Value
 }
 
 /// Process a single JSON-RPC 2.0 MCP request. Returns `None` for notifications.
-pub fn handle_mcp_request(cfg: &ConnConfig, req: &Value) -> Option<Value> {
+pub fn handle_mcp_request(cfg: &ConnConfig, req: &Value, allow_eval: bool) -> Option<Value> {
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let id = req.get("id").cloned();
 
@@ -922,11 +1015,11 @@ pub fn handle_mcp_request(cfg: &ConnConfig, req: &Value) -> Option<Value> {
             }
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": mcp_tools() })),
+        "tools/list" => Ok(json!({ "tools": mcp_tools(allow_eval) })),
         "tools/call" => {
             let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let tool_args = params.get("arguments").cloned().unwrap_or(json!({}));
-            match call_tool(cfg, tool_name, &tool_args) {
+            match call_tool(cfg, tool_name, &tool_args, allow_eval) {
                 Ok(val) => Ok(json!({
                     "content": [{
                         "type": "text",
@@ -960,7 +1053,7 @@ pub fn handle_mcp_request(cfg: &ConnConfig, req: &Value) -> Option<Value> {
     })
 }
 
-pub fn run_mcp_server(cfg: &ConnConfig) -> Result<()> {
+pub fn run_mcp_server(cfg: &ConnConfig, allow_eval: bool) -> Result<()> {
     let stdin = io::stdin();
     let reader = BufReader::new(stdin.lock());
     let mut stdout = io::stdout();
@@ -982,7 +1075,7 @@ pub fn run_mcp_server(cfg: &ConnConfig) -> Result<()> {
             continue;
         };
 
-        if let Some(resp) = handle_mcp_request(cfg, &req) {
+        if let Some(resp) = handle_mcp_request(cfg, &req, allow_eval) {
             writeln!(stdout, "{}", serde_json::to_string(&resp)?)?;
             stdout.flush()?;
         }
@@ -1009,6 +1102,7 @@ mod tests {
         let init_resp = handle_mcp_request(
             &cfg,
             &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+            false,
         )
         .unwrap();
         assert_eq!(init_resp["result"]["serverInfo"]["name"], "zenctl");
@@ -1016,12 +1110,53 @@ mod tests {
         let list_resp = handle_mcp_request(
             &cfg,
             &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+            false,
         )
         .unwrap();
         let tools = list_resp["result"]["tools"].as_array().unwrap();
-        assert!(tools.len() >= 16);
+        assert_eq!(tools.len(), 23);
         assert!(tools.iter().any(|t| t["name"] == "zen_read_tab"));
         assert!(tools.iter().any(|t| t["name"] == "zen_snapshot"));
+        assert!(!tools.iter().any(|t| t["name"] == "zen_eval"));
+    }
+
+    #[test]
+    fn mcp_eval_requires_allow_eval_flag() {
+        let cfg = test_cfg();
+        let call_resp = handle_mcp_request(
+            &cfg,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": { "name": "zen_eval", "arguments": { "js": "return 1;" } }
+            }),
+            false,
+        )
+        .unwrap();
+        assert_eq!(call_resp["result"]["isError"], true);
+
+        let list_enabled = handle_mcp_request(
+            &cfg,
+            &json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": {}}),
+            true,
+        )
+        .unwrap();
+        let tools = list_enabled["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 24);
+        assert!(tools.iter().any(|t| t["name"] == "zen_eval"));
+    }
+
+    #[test]
+    fn resolve_safe_screenshot_path_rejects_traversal_and_system_paths() {
+        assert!(resolve_safe_screenshot_path("").is_err());
+        assert!(resolve_safe_screenshot_path("../evil.png").is_err());
+        assert!(resolve_safe_screenshot_path("/etc/passwd.png").is_err());
+        assert!(resolve_safe_screenshot_path("shot.jpg").is_err());
+
+        let tmp = std::env::temp_dir().join("zenctl-test.png");
+        assert!(resolve_safe_screenshot_path(&tmp.display().to_string()).is_ok());
+        assert!(resolve_safe_screenshot_path("capture.png").is_ok());
     }
 
     #[test]
@@ -1030,6 +1165,7 @@ mod tests {
         let resp = handle_mcp_request(
             &cfg,
             &json!({"jsonrpc": "2.0", "id": 9, "method": "nope/unknown"}),
+            false,
         )
         .unwrap();
         assert_eq!(resp["error"]["code"], -32601);

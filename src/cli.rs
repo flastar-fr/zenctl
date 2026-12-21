@@ -443,7 +443,11 @@ pub enum Command {
     NativeHost,
 
     /// Run as a stdio MCP (Model Context Protocol) server exposing Zen tools
-    Mcp,
+    Mcp {
+        /// Expose the privileged `zen_eval` tool (disabled by default for security)
+        #[arg(long)]
+        allow_eval: bool,
+    },
 
     /// Update zenctl binary in-place from the latest GitHub Release
     SelfUpdate {

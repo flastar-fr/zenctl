@@ -321,7 +321,7 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
         },
         Command::Eval { js, args } => eval::eval(cfg, &js, &args),
         Command::NativeHost => native_host::run_native_host(cfg.host.clone(), cfg.port, cfg.timeout),
-        Command::Mcp => mcp::run_mcp_server(cfg),
+        Command::Mcp { allow_eval } => mcp::run_mcp_server(cfg, allow_eval),
         Command::SelfUpdate { check, force, repo } => self_update::run(cfg, check, force, &repo),
     }
 }
