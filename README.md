@@ -105,7 +105,7 @@ Marionette listens only on `127.0.0.1:2828` (local loopback) by default. Enablin
 
 ## Releases & Automatic Extension Updates
 
-Pushes to `master` trigger `.github/workflows/release.yml`, which builds binaries for Linux (`zenctl-linux-x64`), Windows (`zenctl-windows-x64.exe`), and macOS (`zenctl-macos-arm64`), publishes a GitHub Release, and bumps the patch version in `Cargo.toml`, `Cargo.lock`, and `extension/manifest.json`.
+Pushes to `master` trigger `.github/workflows/release.yml`, which builds binaries for Linux (`zenctl-linux-x64`) and Windows (`zenctl-windows-x64.exe`), publishes a GitHub Release, and bumps the patch version in `Cargo.toml`, `Cargo.lock`, and `extension/manifest.json`.
 
 The extension declares a self-hosted `update_url` pointing to `https://github.com/flastar-fr/zenctl/releases/latest/download/updates.json`. To enable automatic **AMO Unlisted signing** and `updates.json` generation in CI:
 
