@@ -442,8 +442,17 @@ function renderMessages(state) {
 
         const summary = document.createElement("summary");
         const st = document.createElement("span");
-        st.className = "tool-chip-state";
-        st.textContent = tool.state === "ACTIVE" ? "…" : "✓";
+        const stateUpper = String(tool.state || "").toUpperCase();
+        if (stateUpper === "ACTIVE") {
+          st.className = "tool-chip-state";
+          st.textContent = "…";
+        } else if (stateUpper === "CANCELED" || stateUpper === "CANCELLED" || stateUpper === "ERROR" || stateUpper === "FAILED") {
+          st.className = "tool-chip-state error";
+          st.textContent = "✗";
+        } else {
+          st.className = "tool-chip-state";
+          st.textContent = "✓";
+        }
 
         const cmd = document.createElement("span");
         cmd.className = "tool-chip-cmd";

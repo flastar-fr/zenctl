@@ -525,6 +525,11 @@ body.mode-sidebar {
   font-size: 10px;
 }
 
+.tool-chip-state.error {
+  color: var(--err);
+  font-weight: 700;
+}
+
 .tool-chip-cmd {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -565,7 +570,7 @@ body.mode-sidebar {
 .composer-input {
   flex: 1;
   resize: none;
-  min-height: 36px;
+  min-height: 38px;
   max-height: 120px;
   padding: 7px 10px;
   border-radius: 8px;
