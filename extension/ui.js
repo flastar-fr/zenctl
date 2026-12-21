@@ -1217,6 +1217,8 @@ if (els.openSidebarBtn) {
 browser.runtime.onMessage.addListener((msg) => {
   if (msg && msg.type === "state_update" && msg.state) {
     render(msg.state);
+  } else if (msg && msg.type === "focus_prompt") {
+    focusPrompt(true);
   }
 });
 
@@ -1243,13 +1245,35 @@ function focusPrompt(force = false) {
   }
 }
 
+function requestChromeFocus() {
+  browser.runtime
+    .sendMessage({ type: "focus_ui", mode: isPopup ? "popup" : "sidebar" })
+    .catch(() => {});
+}
+
 window.addEventListener("focus", () => focusPrompt(true));
 window.addEventListener("pageshow", () => focusPrompt(true));
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) focusPrompt(true);
+  if (!document.hidden) {
+    focusPrompt(true);
+    requestChromeFocus();
+  }
+});
+document.addEventListener("keydown", (ev) => {
+  const active = document.activeElement;
+  if (
+    active &&
+    ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName)
+  ) {
+    return;
+  }
+  if (ev.key && ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+    focusPrompt(true);
+  }
 });
 
 focusPrompt(true);
+requestChromeFocus();
 requestAnimationFrame(() => focusPrompt());
 setTimeout(() => focusPrompt(), 80);
 setTimeout(() => focusPrompt(), 200);

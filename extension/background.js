@@ -511,6 +511,10 @@ function handleHostMessage(msg) {
       break;
     }
 
+    case "ui_focused":
+      browser.runtime.sendMessage({ type: "focus_prompt" }).catch(() => {});
+      break;
+
     default:
       break;
   }
@@ -712,6 +716,10 @@ browser.runtime.onMessage.addListener((msg) => {
 
     case "undo_last_run":
       sendHost({ type: "restore_last_snapshot", id: `undo-${Date.now()}` });
+      return Promise.resolve({ ok: true });
+
+    case "focus_ui":
+      sendHost({ type: "focus_ui", id: `focus-${Date.now()}`, mode: msg.mode || "sidebar" });
       return Promise.resolve({ ok: true });
 
     case "send_prompt":

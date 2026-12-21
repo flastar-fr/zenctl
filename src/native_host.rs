@@ -915,6 +915,47 @@ pub fn run_native_host(host: String, port: u16, timeout: u64) -> Result<()> {
                     );
                 }
             }
+            "focus_ui" => {
+                let mode = msg
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("sidebar")
+                    .to_string();
+                let focused = MarionetteClient::connect(&host, port, timeout)
+                    .ok()
+                    .and_then(|mut c| {
+                        c.exec_chrome_js(
+                            &format!(
+                                "{JS_HELPERS}\n\
+                                 const [uiMode] = arguments;\n\
+                                 const win = getMainWindow();\n\
+                                 try {{ win.focus(); }} catch (_) {{}}\n\
+                                 if (uiMode === 'popup') {{\n\
+                                   const pb = win.document.querySelector('browser.webextension-popup-browser') || win.document.querySelector('panel[panelopen=\"true\"] browser');\n\
+                                   if (pb) {{ pb.focus(); return true; }}\n\
+                                   return false;\n\
+                                 }}\n\
+                                 const sb = win.document.getElementById('sidebar');\n\
+                                 const inner = sb?.contentDocument?.getElementById('webext-panels-browser') || sb?.contentDocument?.querySelector('browser');\n\
+                                 if (inner) {{ inner.focus(); return true; }}\n\
+                                 if (sb) {{ sb.focus(); return true; }}\n\
+                                 return false;"
+                            ),
+                            &[json!(mode)],
+                        )
+                        .ok()
+                    })
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                send_msg(
+                    &stdout,
+                    json!({
+                        "type": "ui_focused",
+                        "id": id,
+                        "ok": focused,
+                    }),
+                );
+            }
             "list_tabs" => {
                 let tabs = MarionetteClient::connect(&host, port, timeout)
                     .ok()
