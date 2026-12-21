@@ -192,6 +192,26 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
             bypass_cache,
         } => tabs::reload(cfg, &tab_ids, bypass_cache),
         Command::Unload { tab_ids } => tabs::unload(cfg, &tab_ids),
+        Command::Read { tab_id, max_chars } => tabs::read(cfg, &tab_id, max_chars),
+        Command::SearchContent {
+            query,
+            ws,
+            max_matches,
+        } => tabs::search_content(cfg, &query, ws.as_deref(), max_matches),
+        Command::Dedupe {
+            ws,
+            keep,
+            include_pinned,
+            dry_run,
+        } => tabs::dedupe(cfg, ws.as_deref(), &keep, include_pinned, dry_run),
+        Command::Sort { ws, by, reverse } => tabs::sort(cfg, ws.as_deref(), &by, reverse),
+        Command::Split { tab_ids, layout } => tabs::split(cfg, &tab_ids, &layout),
+        Command::Unsplit { tab_id } => tabs::unsplit(cfg, tab_id.as_deref()),
+        Command::EssentialAdd { tab_ids } => tabs::essential_add(cfg, &tab_ids),
+        Command::EssentialRemove {
+            tab_ids,
+            keep_pinned,
+        } => tabs::essential_remove(cfg, &tab_ids, keep_pinned),
         Command::Folders { ws } => folders::list(cfg, ws.as_deref()),
         Command::Folder { command } => match command {
             FolderCommand::List { ws } => folders::list(cfg, ws.as_deref()),

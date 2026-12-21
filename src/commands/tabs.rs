@@ -395,6 +395,411 @@ pub fn unload(cfg: &ConnConfig, tab_ids: &[String]) -> Result<()> {
     tab_action(cfg, tab_ids, "win.gBrowser.discardBrowser(tab);", "Unloaded")
 }
 
+pub fn read(cfg: &ConnConfig, tab_id: &str, max_chars: usize) -> Result<()> {
+    let data = cfg.run_js(
+        r#"
+        const [tabId, maxChars] = arguments;
+        const found = findTabById(tabId);
+        if (!found) throw new Error(`Tab not found: ${tabId}`);
+        const { win, tab } = found;
+        if (tab.hasAttribute("pending")) {
+          throw new Error(`Tab ${tabId} is unloaded (pending). Run \`zenctl activate ${tabId}\` or \`zenctl reload ${tabId}\` first.`);
+        }
+        const mm = tab.linkedBrowser?.messageManager;
+        if (!mm) throw new Error(`Tab ${tabId} has no messageManager.`);
+        const msgId = "zenctl-read-" + Date.now() + "-" + Math.random();
+        const result = await new Promise((resolve, reject) => {
+          const timer = win.setTimeout(() => {
+            mm.removeMessageListener(msgId, onMsg);
+            reject(new Error(`Timed out reading content from tab ${tabId}`));
+          }, 5000);
+          function onMsg(msg) {
+            win.clearTimeout(timer);
+            mm.removeMessageListener(msgId, onMsg);
+            resolve(msg.data);
+          }
+          mm.addMessageListener(msgId, onMsg);
+          const script = `
+            const raw = (content.document.body?.innerText || content.document.documentElement?.textContent || "").trim();
+            const max = ${Number(maxChars) || 12000};
+            const truncated = raw.length > max;
+            sendAsyncMessage(${JSON.stringify(msgId)}, {
+              title: content.document.title || "",
+              url: content.location?.href || "",
+              length: raw.length,
+              truncated,
+              text: truncated ? raw.slice(0, max) : raw,
+            });
+          `;
+          mm.loadFrameScript("data:application/javascript;charset=utf-8," + encodeURIComponent(script), false);
+        });
+        return {
+          id: tab.id || tab.linkedPanel || tabId,
+          ...result,
+        };
+        "#,
+        &[json!(tab_id), json!(max_chars)],
+    )?;
+
+    if cfg.json {
+        return print_json(&data);
+    }
+
+    let title = data.get("title").and_then(Value::as_str).unwrap_or("");
+    let url = data.get("url").and_then(Value::as_str).unwrap_or("");
+    let text = data.get("text").and_then(Value::as_str).unwrap_or("");
+    let truncated = data.get("truncated").and_then(Value::as_bool).unwrap_or(false);
+    println!("# {title} <{url}>");
+    println!("{text}");
+    if truncated {
+        let len = data.get("length").and_then(Value::as_u64).unwrap_or(0);
+        println!("\n[truncated; total {len} chars]");
+    }
+    Ok(())
+}
+
+pub fn search_content(
+    cfg: &ConnConfig,
+    query: &str,
+    ws: Option<&str>,
+    max_matches: usize,
+) -> Result<()> {
+    let data = cfg.run_js(
+        r#"
+        const [query, wsQuery, maxMatches] = arguments;
+        const mainWin = getMainWindow();
+        const wsId = wsQuery ? resolveWorkspace(mainWin, wsQuery).uuid : null;
+        const q = String(query || "").trim();
+        if (!q) throw new Error("Empty search query.");
+        const qLower = q.toLowerCase();
+
+        const wins = getBrowserWindows();
+        const matches = [];
+        let scanned = 0;
+
+        for (let i = 0; i < wins.length; i++) {
+          const win = wins[i];
+          const wsMap = makeWsNameMap(win);
+          for (const tab of getWindowTabs(win)) {
+            if (matches.length >= maxMatches) break;
+            if (tab.hasAttribute("zen-empty-tab") || tab.closing) continue;
+            if (tab.hasAttribute("pending")) continue;
+            const tabWsId = tab.getAttribute("zen-workspace-id") || null;
+            if (wsId && tabWsId !== wsId) continue;
+            const url = tab.linkedBrowser?.currentURI?.spec || "";
+            if (/^(about:|chrome:|moz-extension:)/.test(url)) continue;
+            const mm = tab.linkedBrowser?.messageManager;
+            if (!mm) continue;
+            scanned += 1;
+
+            const msgId = "zenctl-search-" + Date.now() + "-" + Math.random();
+            const found = await new Promise((resolve) => {
+              const timer = win.setTimeout(() => {
+                mm.removeMessageListener(msgId, onMsg);
+                resolve(null);
+              }, 1500);
+              function onMsg(msg) {
+                win.clearTimeout(timer);
+                mm.removeMessageListener(msgId, onMsg);
+                resolve(msg.data);
+              }
+              mm.addMessageListener(msgId, onMsg);
+              const script = `
+                const text = (content.document.body?.innerText || content.document.documentElement?.textContent || "");
+                const idx = text.toLowerCase().indexOf(${JSON.stringify(qLower)});
+                if (idx >= 0) {
+                  const start = Math.max(0, idx - 60);
+                  const end = Math.min(text.length, idx + ${qLower.len()} + 100);
+                  sendAsyncMessage(${JSON.stringify(msgId)}, {
+                    matched: true,
+                    snippet: text.slice(start, end).replace(/\\s+/g, " ").trim(),
+                  });
+                } else {
+                  sendAsyncMessage(${JSON.stringify(msgId)}, { matched: false });
+                }
+              `;
+              try {
+                mm.loadFrameScript("data:application/javascript;charset=utf-8," + encodeURIComponent(script), false);
+              } catch (_) {
+                win.clearTimeout(timer);
+                mm.removeMessageListener(msgId, onMsg);
+                resolve(null);
+              }
+            });
+            if (found && found.matched) {
+              matches.push({
+                tab: serializeTab(tab, i, wsMap),
+                snippet: found.snippet,
+              });
+            }
+          }
+        }
+        return { query: q, scannedTabs: scanned, matches };
+        "#,
+        &[json!(query), json!(ws), json!(max_matches)],
+    )?;
+
+    if cfg.json {
+        return print_json(&data);
+    }
+
+    let matches = data
+        .get("matches")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let scanned = data.get("scannedTabs").and_then(Value::as_u64).unwrap_or(0);
+    if matches.is_empty() {
+        println!("No content matches found (scanned {scanned} loaded tab(s)).");
+        return Ok(());
+    }
+    println!("Found {} match(es) across {scanned} loaded tab(s):", matches.len());
+    for m in matches {
+        if let Some(tab) = m.get("tab") {
+            println!("{}", format_tab_line(tab));
+        }
+        if let Some(snippet) = m.get("snippet").and_then(Value::as_str) {
+            println!("   … {snippet} …");
+        }
+    }
+    Ok(())
+}
+
+pub fn dedupe(
+    cfg: &ConnConfig,
+    ws: Option<&str>,
+    keep: &str,
+    include_pinned: bool,
+    dry_run: bool,
+) -> Result<()> {
+    let data = cfg.run_js(
+        r#"
+        const [wsQuery, keepMode, includePinned, dryRun] = arguments;
+        const mainWin = getMainWindow();
+        const wsId = wsQuery ? resolveWorkspace(mainWin, wsQuery).uuid : null;
+        const groups = new Map();
+        const wins = getBrowserWindows();
+
+        for (let i = 0; i < wins.length; i++) {
+          const win = wins[i];
+          for (const tab of getWindowTabs(win)) {
+            if (tab.hasAttribute("zen-empty-tab") || tab.closing) continue;
+            if (tab.hasAttribute("zen-essential")) continue;
+            if (!includePinned && tab.pinned) continue;
+            const tabWsId = tab.getAttribute("zen-workspace-id") || "";
+            if (wsId && tabWsId !== wsId) continue;
+            let url = "";
+            try { url = tab.linkedBrowser?.currentURI?.spec || ""; } catch (_) {}
+            if (!url || url === "about:blank") continue;
+            const key = `${tabWsId}\n${url}`;
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push({ win, windowIndex: i, tab, url });
+          }
+        }
+
+        const toClose = [];
+        const duplicateGroups = [];
+        for (const [, entries] of groups.entries()) {
+          if (entries.length < 2) continue;
+          const ordered = keepMode === "last" ? [...entries].reverse() : entries;
+          const kept = ordered[0];
+          const dups = ordered.slice(1);
+          duplicateGroups.push({
+            url: kept.url,
+            keptId: kept.tab.id || kept.tab.linkedPanel,
+            closedIds: dups.map(d => d.tab.id || d.tab.linkedPanel),
+          });
+          for (const d of dups) {
+            toClose.push(d);
+          }
+        }
+
+        const closed = toClose.map(({ win, windowIndex, tab }) =>
+          serializeTab(tab, windowIndex, makeWsNameMap(win))
+        );
+        if (!dryRun) {
+          for (const { win, tab } of toClose) {
+            if (!tab.closing && !tab.hasAttribute("zen-empty-tab")) {
+              win.gBrowser.removeTab(tab, { skipPermitUnload: true });
+            }
+          }
+        }
+        return { dryRun, duplicateGroups, closed };
+        "#,
+        &[json!(ws), json!(keep), json!(include_pinned), json!(dry_run)],
+    )?;
+
+    if cfg.json {
+        return print_json(&data);
+    }
+
+    let prefix = if dry_run { "Would close" } else { "Closed" };
+    let closed = data
+        .get("closed")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    for tab in closed {
+        println!("{prefix}: {}", format_tab_line(tab));
+    }
+    if closed.is_empty() {
+        println!("No duplicate tabs found.");
+    }
+    Ok(())
+}
+
+pub fn sort(cfg: &ConnConfig, ws: Option<&str>, by: &str, reverse: bool) -> Result<()> {
+    let data = cfg.run_js(
+        r#"
+        const [wsQuery, sortBy, reverse] = arguments;
+        const win = getMainWindow();
+        const targetWs = wsQuery
+          ? resolveWorkspace(win, wsQuery)
+          : getWorkspaces(win).find(w => w.uuid === win.gZenWorkspaces?.activeWorkspace) || null;
+        if (!targetWs) throw new Error("No target workspace found.");
+
+        const activeWsId = win.gZenWorkspaces?.activeWorkspace || null;
+        if (targetWs.uuid !== activeWsId) {
+          await win.gZenWorkspaces.changeWorkspaceWithID(targetWs.uuid);
+        }
+
+        const sortable = [...win.gBrowser.tabs].filter(t =>
+          !t.hasAttribute("zen-empty-tab") &&
+          !t.closing &&
+          !t.pinned &&
+          !t.hasAttribute("zen-essential") &&
+          !getTabFolder(t) &&
+          (t.getAttribute("zen-workspace-id") || null) === targetWs.uuid
+        );
+        if (sortable.length < 2) {
+          return { workspace: targetWs.name || targetWs.uuid, sortedCount: sortable.length };
+        }
+
+        const startIndex = Math.min(...sortable.map(t => t._tPos));
+        function sortKey(tab) {
+          let url = "";
+          try { url = tab.linkedBrowser?.currentURI?.spec || ""; } catch (_) {}
+          if (sortBy === "title") return (tab.label || "").toLowerCase();
+          if (sortBy === "url") return url.toLowerCase();
+          try {
+            return (new URL(url).hostname.replace(/^www\./, "") + "\t" + (tab.label || "")).toLowerCase();
+          } catch (_) {
+            return url.toLowerCase();
+          }
+        }
+
+        const ordered = [...sortable].sort((a, b) => {
+          const cmp = sortKey(a).localeCompare(sortKey(b));
+          return reverse ? -cmp : cmp;
+        });
+        for (let idx = 0; idx < ordered.length; idx++) {
+          win.gBrowser.moveTabTo(ordered[idx], { elementIndex: startIndex + idx });
+        }
+        return {
+          workspace: targetWs.name || targetWs.uuid,
+          sortedCount: ordered.length,
+          by: sortBy,
+          reverse,
+        };
+        "#,
+        &[json!(ws), json!(by), json!(reverse)],
+    )?;
+
+    if cfg.json {
+        return print_json(&data);
+    }
+
+    let ws_name = data.get("workspace").and_then(Value::as_str).unwrap_or("");
+    let count = data.get("sortedCount").and_then(Value::as_u64).unwrap_or(0);
+    println!("Sorted {count} tab(s) in {ws_name} by {by}.");
+    Ok(())
+}
+
+pub fn split(cfg: &ConnConfig, tab_ids: &[String], layout: &str) -> Result<()> {
+    if tab_ids.len() < 2 || tab_ids.len() > 4 {
+        bail!("Split view requires 2 to 4 tab IDs (got {}).", tab_ids.len());
+    }
+    let grid_type = match layout {
+        "horizontal" => "hsep",
+        "grid" => "grid",
+        _ => "vsep",
+    };
+
+    let data = cfg.run_js(
+        r#"
+        const [tabIds, gridType] = arguments;
+        const win = getMainWindow();
+        if (!win.gZenViewSplitter) throw new Error("gZenViewSplitter is unavailable.");
+        const activeWsId = win.gZenWorkspaces?.activeWorkspace || null;
+        const tabs = [];
+        for (const id of tabIds) {
+          const found = findTabById(id);
+          if (!found) throw new Error(`Tab not found: ${id}`);
+          if (activeWsId && found.tab.getAttribute("zen-workspace-id") !== activeWsId) {
+            win.gZenWorkspaces.moveTabToWorkspace(found.tab, activeWsId);
+          }
+          tabs.push(found.tab);
+        }
+        win.gZenViewSplitter.splitTabs(tabs, gridType);
+        const wsMap = makeWsNameMap(win);
+        return {
+          layout: gridType,
+          tabs: tabs.map(t => serializeTab(t, 0, wsMap)),
+        };
+        "#,
+        &[json!(tab_ids), json!(grid_type)],
+    )?;
+
+    if cfg.json {
+        return print_json(&data);
+    }
+    println!("Split {} tabs ({layout}).", tab_ids.len());
+    Ok(())
+}
+
+pub fn unsplit(cfg: &ConnConfig, tab_id: Option<&str>) -> Result<()> {
+    let data = cfg.run_js(
+        r#"
+        const [tabId] = arguments;
+        const win = getMainWindow();
+        if (!win.gZenViewSplitter) throw new Error("gZenViewSplitter is unavailable.");
+        let targetTab = null;
+        if (tabId) {
+          const found = findTabById(tabId);
+          if (!found) throw new Error(`Tab not found: ${tabId}`);
+          targetTab = found.tab;
+        } else {
+          targetTab = win.gBrowser.selectedTab;
+        }
+        if (!targetTab) throw new Error("No target tab found.");
+        win.gZenViewSplitter.removeTabFromGroup(targetTab);
+        return serializeTab(targetTab, 0, makeWsNameMap(win));
+        "#,
+        &[json!(tab_id)],
+    )?;
+
+    if cfg.json {
+        return print_json(&data);
+    }
+    println!("Unsplit: {}", format_tab_line(&data));
+    Ok(())
+}
+
+pub fn essential_add(cfg: &ConnConfig, tab_ids: &[String]) -> Result<()> {
+    tab_action(
+        cfg,
+        tab_ids,
+        "win.gZenPinnedTabManager.addToEssentials(tab);",
+        "Added to Essentials",
+    )
+}
+
+pub fn essential_remove(cfg: &ConnConfig, tab_ids: &[String], keep_pinned: bool) -> Result<()> {
+    let unpin_js = if keep_pinned { "false" } else { "true" };
+    let action_js = format!("win.gZenPinnedTabManager.removeEssentials(tab, {unpin_js});");
+    tab_action(cfg, tab_ids, &action_js, "Removed from Essentials")
+}
+
 fn tab_action(cfg: &ConnConfig, tab_ids: &[String], action_js: &str, verb: &str) -> Result<()> {
     let body = format!(
         r#"

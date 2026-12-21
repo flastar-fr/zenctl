@@ -190,6 +190,87 @@ pub enum Command {
         tab_ids: Vec<String>,
     },
 
+    /// Read text content from a loaded tab
+    Read {
+        /// Tab ID (from `zenctl tabs`)
+        tab_id: String,
+        /// Maximum number of characters to return
+        #[arg(long, default_value_t = 12000)]
+        max_chars: usize,
+    },
+
+    /// Search text content across all currently loaded tabs
+    SearchContent {
+        /// Case-insensitive text query
+        query: String,
+        /// Restrict search to a specific workspace
+        #[arg(long)]
+        ws: Option<String>,
+        /// Maximum number of matching tabs to return
+        #[arg(long, default_value_t = 20)]
+        max_matches: usize,
+    },
+
+    /// Close duplicate tabs (matching URL)
+    Dedupe {
+        /// Restrict deduplication to a specific workspace
+        #[arg(long)]
+        ws: Option<String>,
+        /// Which occurrence to keep ("first" or "last")
+        #[arg(long, default_value = "first", value_parser = ["first", "last"])]
+        keep: String,
+        /// Also consider pinned tabs as duplicates
+        #[arg(long)]
+        include_pinned: bool,
+        /// Show which duplicates would be closed without closing them
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// Sort unpinned, non-folder tabs in a workspace
+    Sort {
+        /// Target workspace (defaults to active workspace)
+        #[arg(long)]
+        ws: Option<String>,
+        /// Sort key ("domain", "title", or "url")
+        #[arg(long, default_value = "domain", value_parser = ["domain", "title", "url"])]
+        by: String,
+        /// Reverse sort order
+        #[arg(long)]
+        reverse: bool,
+    },
+
+    /// Show 2 to 4 tabs side by side in a Zen split view
+    Split {
+        /// 2 to 4 tab IDs to split
+        #[arg(required = true)]
+        tab_ids: Vec<String>,
+        /// Split layout ("vertical", "horizontal", or "grid")
+        #[arg(long, default_value = "vertical", value_parser = ["vertical", "horizontal", "grid"])]
+        layout: String,
+    },
+
+    /// Remove a tab (or the active tab's group) from a Zen split view
+    Unsplit {
+        /// Optional tab ID (defaults to active tab)
+        tab_id: Option<String>,
+    },
+
+    /// Add one or more tabs to Zen Essentials
+    EssentialAdd {
+        #[arg(required = true)]
+        tab_ids: Vec<String>,
+    },
+
+    /// Remove one or more tabs from Zen Essentials
+    EssentialRemove {
+        #[arg(required = true)]
+        tab_ids: Vec<String>,
+        /// Keep the tab pinned after removing from Essentials
+        #[arg(long)]
+        keep_pinned: bool,
+    },
+
     /// List all Zen tab folders (shortcut for `zenctl folder list`)
     Folders {
         /// Filter to a specific workspace
