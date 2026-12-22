@@ -10,12 +10,39 @@ pub struct TabFilter<'a> {
     pub unloaded: bool,
     pub active: bool,
     pub search: Option<&'a str>,
+    pub stale_secs: Option<u64>,
+}
+
+pub fn parse_duration_secs(raw: &str) -> Result<u64> {
+    let s = raw.trim().to_ascii_lowercase();
+    if s.is_empty() {
+        bail!("duration cannot be empty");
+    }
+    let (num_part, mult) = if let Some(n) = s.strip_suffix('w') {
+        (n, 7 * 86400)
+    } else if let Some(n) = s.strip_suffix('d') {
+        (n, 86400)
+    } else if let Some(n) = s.strip_suffix('h') {
+        (n, 3600)
+    } else if let Some(n) = s.strip_suffix('m') {
+        (n, 60)
+    } else if let Some(n) = s.strip_suffix('s') {
+        (n, 1)
+    } else {
+        (s.as_str(), 1)
+    };
+    let val: u64 = num_part
+        .trim()
+        .parse()
+        .map_err(|_| anyhow::anyhow!("invalid duration '{raw}' (expected e.g. 30m, 6h, 2d, 1w)"))?;
+    Ok(val.saturating_mul(mult))
 }
 
 pub fn list(cfg: &ConnConfig, filter: TabFilter<'_>) -> Result<()> {
+    let stale_ms = filter.stale_secs.map(|s| s.saturating_mul(1000));
     let data = cfg.run_js(
         r#"
-        const [wsQuery, folderQuery, onlyPinned, onlyUnloaded, onlyActive, search] = arguments;
+        const [wsQuery, folderQuery, onlyPinned, onlyUnloaded, onlyActive, search, staleMs] = arguments;
         const win = getMainWindow();
         let wsId = null;
         if (wsQuery) {
@@ -26,6 +53,7 @@ pub fn list(cfg: &ConnConfig, filter: TabFilter<'_>) -> Result<()> {
           folderId = findFolderByIdOrQuery(folderQuery, wsId).folder.id;
         }
 
+        const now = Date.now();
         const q = search ? String(search).toLowerCase() : null;
         const wins = getBrowserWindows();
         const out = [];
@@ -38,9 +66,15 @@ pub fn list(cfg: &ConnConfig, filter: TabFilter<'_>) -> Result<()> {
             if (wsId !== null && tabWsId !== wsId) continue;
             if (folderId !== null && !tabBelongsToFolderRecursive(tab, folderId)) continue;
             const item = serializeTab(tab, i, wsNameMap);
+            const lastAccessed = Number(tab.lastAccessed || 0);
+            item.lastAccessed = lastAccessed;
+            item.idleSeconds = lastAccessed > 0 ? Math.max(0, Math.floor((now - lastAccessed) / 1000)) : null;
             if (onlyPinned && !item.pinned) continue;
             if (onlyUnloaded && !item.unloaded) continue;
             if (onlyActive && !item.active) continue;
+            if (staleMs !== null) {
+              if (item.active || lastAccessed <= 0 || (now - lastAccessed) < staleMs) continue;
+            }
             if (q) {
               const hay = `${item.title}\n${item.url}`.toLowerCase();
               if (!hay.includes(q)) continue;
@@ -57,6 +91,7 @@ pub fn list(cfg: &ConnConfig, filter: TabFilter<'_>) -> Result<()> {
             json!(filter.unloaded),
             json!(filter.active),
             json!(filter.search),
+            json!(stale_ms),
         ],
     )?;
 
@@ -1002,4 +1037,71 @@ fn tab_action(cfg: &ConnConfig, tab_ids: &[String], action_js: &str, verb: &str)
         }
     }
     Ok(())
+}
+
+pub fn sleep_stale(cfg: &ConnConfig, stale_raw: &str, ws: Option<&str>, dry_run: bool) -> Result<()> {
+    let stale_secs = parse_duration_secs(stale_raw)?;
+    let stale_ms = stale_secs.saturating_mul(1000);
+    let data = cfg.run_js(
+        r#"
+        const [wsQuery, staleMs, dryRun] = arguments;
+        const win = getMainWindow();
+        const wsId = wsQuery ? resolveWorkspace(win, wsQuery).uuid : null;
+        const now = Date.now();
+        const wins = getBrowserWindows();
+        const unloaded = [];
+        for (let i = 0; i < wins.length; i++) {
+          const w = wins[i];
+          const wsMap = makeWsNameMap(w);
+          for (const tab of getWindowTabs(w)) {
+            if (tab.hasAttribute("zen-empty-tab") || tab.closing) continue;
+            const tabWsId = tab.getAttribute("zen-workspace-id") || null;
+            if (wsId !== null && tabWsId !== wsId) continue;
+            const item = serializeTab(tab, i, wsMap);
+            const lastAccessed = Number(tab.lastAccessed || 0);
+            if (item.pinned || item.essential || item.active || item.unloaded || item.audible) continue;
+            if (lastAccessed <= 0 || (now - lastAccessed) < staleMs) continue;
+            if (!dryRun) {
+              try { w.gBrowser.discardBrowser(tab); } catch (_) {}
+            }
+            item.idleSeconds = Math.floor((now - lastAccessed) / 1000);
+            unloaded.push(item);
+          }
+        }
+        return { ok: true, dryRun, count: unloaded.length, tabs: unloaded };
+        "#,
+        &[json!(ws), json!(stale_ms), json!(dry_run)],
+    )?;
+
+    if cfg.json {
+        return print_json(&data);
+    }
+    let count = data["count"].as_u64().unwrap_or(0);
+    if dry_run {
+        println!("Dry-run: {count} stale tab(s) would be unloaded.");
+    } else {
+        println!("Unloaded {count} stale tab(s).");
+    }
+    if let Some(arr) = data["tabs"].as_array() {
+        for t in arr {
+            println!("  {}", format_tab_line(t));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_stale_durations() {
+        assert_eq!(parse_duration_secs("30m").unwrap(), 1800);
+        assert_eq!(parse_duration_secs("6h").unwrap(), 21600);
+        assert_eq!(parse_duration_secs("2d").unwrap(), 172800);
+        assert_eq!(parse_duration_secs("1w").unwrap(), 604800);
+        assert_eq!(parse_duration_secs("120").unwrap(), 120);
+        assert!(parse_duration_secs("").is_err());
+        assert!(parse_duration_secs("abc").is_err());
+    }
 }

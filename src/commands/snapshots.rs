@@ -540,6 +540,183 @@ pub fn session_delete(cfg: &ConnConfig, name: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn ws_export(cfg: &ConnConfig, ws_query: Option<&str>, out_path: &str) -> Result<()> {
+    let data = cfg.run_js(
+        r#"
+        const [wsQuery] = arguments;
+        const win = getMainWindow();
+        const targetWs = wsQuery ? resolveWorkspace(win, wsQuery) : (() => {
+          const id = win.gZenWorkspaces?.activeWorkspace;
+          const all = getWorkspaces(win);
+          return all.find(w => w.uuid === id) || all[0];
+        })();
+        if (!targetWs) throw new Error("No target workspace found.");
+        const wsMap = makeWsNameMap(win);
+        const folders = getWorkspaceFolders(win, targetWs.uuid).map(f => ({
+          id: f.id,
+          name: f.label || "",
+          icon: f.icon || "",
+          collapsed: !!f.collapsed,
+          parentId: f.parentGroupId || null,
+        }));
+        const tabs = listAllTabs(targetWs.uuid, null)
+          .filter(t => /^https?:\/\//i.test(t.url || ""))
+          .map(t => ({
+            url: t.url,
+            title: t.title || "",
+            pinned: !!t.pinned,
+            essential: !!t.essential,
+            folderName: t.folderName || null,
+            splitGroup: t.splitGroup || null,
+          }));
+        const splitMap = new Map();
+        for (let i = 0; i < tabs.length; i++) {
+          const sg = tabs[i].splitGroup;
+          if (sg) {
+            if (!splitMap.has(sg)) splitMap.set(sg, []);
+            splitMap.get(sg).push(i);
+          }
+        }
+        return {
+          format: "zenctl-workspace-v1",
+          exportedAt: Math.floor(Date.now() / 1000),
+          workspace: {
+            name: targetWs.name || "Workspace",
+            icon: targetWs.icon || null,
+            containerTabId: targetWs.containerTabId ?? 0,
+          },
+          folders,
+          tabs,
+          splitGroups: Array.from(splitMap.values()).filter(g => g.length >= 2),
+        };
+        "#,
+        &[json!(ws_query)],
+    )?;
+
+    let serialized = serde_json::to_string_pretty(&data)?;
+    if out_path.trim() == "-" {
+        println!("{serialized}");
+        return Ok(());
+    }
+    let path = std::path::Path::new(out_path);
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    std::fs::write(path, &serialized)?;
+    if cfg.json {
+        return print_json(&json!({
+            "ok": true,
+            "path": path.display().to_string(),
+            "workspace": data["workspace"]["name"],
+            "tabCount": data["tabs"].as_array().map(|a| a.len()).unwrap_or(0),
+            "folderCount": data["folders"].as_array().map(|a| a.len()).unwrap_or(0),
+        }));
+    }
+    println!(
+        "Exported workspace '{}' ({} tab(s), {} folder(s)) to {}",
+        data["workspace"]["name"].as_str().unwrap_or(""),
+        data["tabs"].as_array().map(|a| a.len()).unwrap_or(0),
+        data["folders"].as_array().map(|a| a.len()).unwrap_or(0),
+        path.display()
+    );
+    Ok(())
+}
+
+pub fn ws_import(cfg: &ConnConfig, in_path: &str, name_override: Option<&str>) -> Result<()> {
+    let raw = std::fs::read_to_string(in_path)
+        .with_context(|| format!("failed to read workspace file '{in_path}'"))?;
+    let payload: Value = serde_json::from_str(&raw)
+        .with_context(|| format!("invalid JSON in '{in_path}'"))?;
+    if let Some(arr) = payload["tabs"].as_array() {
+        for t in arr {
+            if let Some(u) = t["url"].as_str() {
+                crate::js::validate_open_url(u)?;
+            }
+        }
+    }
+
+    let res = cfg.run_js(
+        r#"
+        const [payload, nameOverride] = arguments;
+        const win = getMainWindow();
+        const wsMeta = payload.workspace || {};
+        const wsName = (nameOverride && nameOverride.trim()) ? nameOverride.trim() : (wsMeta.name || "Imported Workspace");
+        const createdWs = await win.gZenWorkspaces.createAndSaveWorkspace(
+          wsName,
+          wsMeta.icon || undefined,
+          false,
+          Number(wsMeta.containerTabId || 0)
+        );
+        const wsId = createdWs.uuid;
+        const folderMap = new Map();
+        for (const f of (payload.folders || [])) {
+          if (!f.name || folderMap.has(f.name)) continue;
+          const folder = win.gZenFolders.createFolder([], {
+            name: f.name,
+            workspaceId: wsId,
+            icon: f.icon || undefined,
+            collapsed: !!f.collapsed,
+          });
+          if (folder) folderMap.set(f.name, folder);
+        }
+
+        const openedTabs = [];
+        for (const t of (payload.tabs || [])) {
+          if (!t.url || !/^https?:\/\//i.test(t.url)) continue;
+          const opts = {
+            triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+            inBackground: true,
+            workspaceId: wsId,
+          };
+          const tab = win.gBrowser.addTab(t.url, opts);
+          if (tab.getAttribute("zen-workspace-id") !== wsId) {
+            tab.setAttribute("zen-workspace-id", wsId);
+          }
+          if (t.pinned) {
+            try { win.gBrowser.pinTab(tab); } catch (_) {}
+          }
+          if (t.folderName && folderMap.has(t.folderName)) {
+            const fObj = folderMap.get(t.folderName);
+            try {
+              if (typeof fObj.addTabs === "function") fObj.addTabs([tab]);
+              else win.gZenFolders.addTabsToFolder(fObj, [tab]);
+            } catch (_) {}
+          }
+          openedTabs.push(tab);
+        }
+
+        for (const grp of (payload.splitGroups || [])) {
+          const groupTabs = grp.map(idx => openedTabs[idx]).filter(Boolean);
+          if (groupTabs.length >= 2 && win.gZenViewSplitter?.splitTabs) {
+            try { win.gZenViewSplitter.splitTabs(groupTabs); } catch (_) {}
+          }
+        }
+
+        return {
+          ok: true,
+          workspaceId: wsId,
+          workspace: wsName,
+          importedTabs: openedTabs.length,
+          importedFolders: folderMap.size,
+        };
+        "#,
+        &[payload, json!(name_override)],
+    )?;
+
+    if cfg.json {
+        return print_json(&res);
+    }
+    println!(
+        "Imported workspace '{}' ({} tab(s), {} folder(s)).",
+        res["workspace"].as_str().unwrap_or(""),
+        res["importedTabs"].as_u64().unwrap_or(0),
+        res["importedFolders"].as_u64().unwrap_or(0),
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

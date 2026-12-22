@@ -10,10 +10,13 @@ mod native_host;
 mod setup;
 
 use clap::Parser;
-use cli::{BookmarkCommand, Cli, Command, FolderCommand, PageCommand, SessionCommand, SnapshotCommand};
+use cli::{
+    BookmarkCommand, Cli, Command, FolderCommand, PageCommand, RuleCommand, SessionCommand,
+    SnapshotCommand,
+};
 use commands::{
-    bookmarks, eval, extras, folders, media_history, page, self_update, snapshots, status, tabs,
-    workspaces, ConnConfig,
+    bookmarks, eval, extras, folders, media_history, page, rules, self_update, snapshots, status,
+    tabs, workflows, workspaces, ConnConfig,
 };
 use marionette::MarionetteError;
 use setup::{launch_zen, print_init_report, run_init, InitOptions};
@@ -34,7 +37,11 @@ Setup:
 Inspect:
   zenctl --json status
   zenctl --json workspaces
-  zenctl --json tabs [--ws WS] [--folder FOLDER] [--pinned] [--unloaded] [--active] [--search TEXT]
+  zenctl --json tabs [--ws WS] [--folder FOLDER] [--pinned] [--unloaded] [--active] [--search TEXT] [--stale 24h]
+  zenctl sleep --stale 24h [--ws WS] [--dry-run]
+  zenctl rules list | add <PATTERN> --ws <WS> [--folder F] | remove <ID|PATTERN>
+  zenctl tidy [--ws WS] [--dry-run]
+  zenctl ws-export [--ws WS] --out <FILE> | ws-import <FILE> [--name NAME]
   zenctl --json folders [--ws WS]
 
 Workspaces:
@@ -66,7 +73,7 @@ Page interaction (HTTP/HTTPS tabs, traverses Shadow DOM):
   zenctl page click <TAB_ID> <REF|SELECTOR> | type <TAB_ID> <REF|SELECTOR> <TEXT> [--clear] [--enter]
   zenctl page fill <TAB_ID> --fields JSON | --field TARGET=VALUE [--submit]
   zenctl page wait <TAB_ID> [--text TEXT] [--selector SEL] [--hidden] [--url-contains STR] [--timeout 10]
-  zenctl page console <TAB_ID> [--level all|error|warn|log] | network <TAB_ID> [--failed-only]
+  zenctl page console <TAB_ID> [--level all|error|warn|log] | network <TAB_ID> [--failed-only] | storage <TAB_ID>
   zenctl page scroll <TAB_ID> <up|down|top|bottom|REF|SELECTOR> | press <TAB_ID> <KEY>
   zenctl page upload <TAB_ID> <REF|SELECTOR> <FILE...>
   zenctl page navigate <TAB_ID> <URL> | back <TAB_ID> | forward <TAB_ID>
@@ -74,6 +81,7 @@ Page interaction (HTTP/HTTPS tabs, traverses Shadow DOM):
   zenctl page screenshot <TAB_ID> [--selector SEL] --out <PATH> [--scale 1.0]
   zenctl read <TAB_ID> [--outline | --section INDEX|QUERY]
   zenctl watch <TAB_ID> [--selector SEL] [--text STR] [--once] [--notify]
+  zenctl workflows | run <WORKFLOW> [--tab TAB_ID] [--var KEY=VALUE...]
   zenctl logs [--limit 50] [--tool NAME] [--clear]
 
 Sessions:
@@ -192,17 +200,25 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
             unloaded,
             active,
             search,
-        } => tabs::list(
-            cfg,
-            tabs::TabFilter {
-                ws: ws.as_deref(),
-                folder: folder.as_deref(),
-                pinned,
-                unloaded,
-                active,
-                search: search.as_deref(),
-            },
-        ),
+            stale,
+        } => {
+            let stale_secs = stale
+                .as_deref()
+                .map(tabs::parse_duration_secs)
+                .transpose()?;
+            tabs::list(
+                cfg,
+                tabs::TabFilter {
+                    ws: ws.as_deref(),
+                    folder: folder.as_deref(),
+                    pinned,
+                    unloaded,
+                    active,
+                    search: search.as_deref(),
+                    stale_secs,
+                },
+            )
+        }
         Command::Open {
             urls,
             ws,
@@ -422,6 +438,22 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
                 clear,
                 limit,
             } => page::network(cfg, &tab_id, failed_only, clear, limit),
+            PageCommand::Storage {
+                tab_id,
+                kind,
+                filter,
+                remove,
+                clear,
+                limit,
+            } => page::storage(
+                cfg,
+                &tab_id,
+                &kind,
+                filter.as_deref(),
+                remove.as_deref(),
+                clear,
+                limit,
+            ),
             PageCommand::Scroll { tab_id, target } => page::scroll(cfg, &tab_id, &target),
             PageCommand::Press { tab_id, key } => page::press(cfg, &tab_id, &key),
             PageCommand::Upload {
@@ -472,6 +504,27 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
             once,
             notify,
         ),
+        Command::Sleep { stale, ws, dry_run } => {
+            tabs::sleep_stale(cfg, &stale, ws.as_deref(), dry_run)
+        }
+        Command::Rules { command } => match command {
+            RuleCommand::List => rules::list(cfg),
+            RuleCommand::Add {
+                pattern,
+                ws,
+                folder,
+            } => rules::add(cfg, &pattern, &ws, folder.as_deref()),
+            RuleCommand::Remove { id_or_pattern } => rules::remove(cfg, &id_or_pattern),
+        },
+        Command::Tidy { ws, dry_run } => rules::tidy(cfg, ws.as_deref(), dry_run),
+        Command::WsExport { ws, out } => snapshots::ws_export(cfg, ws.as_deref(), &out),
+        Command::WsImport { file, name } => snapshots::ws_import(cfg, &file, name.as_deref()),
+        Command::Workflows => workflows::list(cfg),
+        Command::Run {
+            workflow,
+            tab,
+            var,
+        } => workflows::run(cfg, &workflow, tab.as_deref(), &var),
         Command::Logs { limit, tool, clear } => {
             audit::show_logs(cfg, limit, tool.as_deref(), clear)
         }

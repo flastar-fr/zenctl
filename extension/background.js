@@ -72,6 +72,7 @@ const state = {
 let port = null;
 let runCounter = 0;
 const pendingCaptures = new Map();
+const pendingAuditQueries = new Map();
 
 function publicState() {
   return {
@@ -342,6 +343,12 @@ function handleHostMessage(msg) {
   if (msg.type === "capture_tab_result" && msg.id && pendingCaptures.has(msg.id)) {
     const resolve = pendingCaptures.get(msg.id);
     pendingCaptures.delete(msg.id);
+    resolve(msg);
+    return;
+  }
+  if (msg.type === "audit_logs" && msg.id && pendingAuditQueries.has(msg.id)) {
+    const resolve = pendingAuditQueries.get(msg.id);
+    pendingAuditQueries.delete(msg.id);
     resolve(msg);
     return;
   }
@@ -747,6 +754,25 @@ browser.runtime.onMessage.addListener((msg) => {
       state.messages = state.messages.slice(0, userIdx);
       broadcast();
       return handleSendPrompt(userText, []);
+    }
+
+    case "get_audit_logs": {
+      return new Promise((resolve) => {
+        const reqId = `audit-${Date.now()}-${Math.random()}`;
+        const timer = setTimeout(() => {
+          pendingAuditQueries.delete(reqId);
+          resolve({ ok: false, entries: [] });
+        }, 5000);
+        pendingAuditQueries.set(reqId, (res) => {
+          clearTimeout(timer);
+          resolve(res);
+        });
+        if (!sendHost({ type: "get_audit_logs", id: reqId, limit: msg.limit || 40 })) {
+          clearTimeout(timer);
+          pendingAuditQueries.delete(reqId);
+          resolve({ ok: false, entries: [] });
+        }
+      });
     }
 
     case "capture_active_tab": {

@@ -1063,3 +1063,139 @@ body.mode-sidebar {
   align-items: center;
   justify-content: center;
 }
+
+.model-badge-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.model-badge-btn:hover {
+  background: var(--surface-muted);
+  color: var(--text);
+}
+
+.quick-model-menu {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(100% - 4px);
+  max-height: 220px;
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.2);
+  padding: 6px;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.quick-model-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.quick-model-name {
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-model-efforts {
+  display: flex;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.quick-effort-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-muted);
+  border-radius: 5px;
+  padding: 2px 6px;
+  font-size: 10.5px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.quick-effort-btn.active,
+.quick-effort-btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.audit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.audit-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.audit-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 11px;
+}
+
+.audit-status {
+  font-size: 10px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.audit-status.ok {
+  color: var(--ok);
+}
+
+.audit-status.err {
+  color: var(--err);
+}
+
+.audit-tool {
+  font-family: var(--mono);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.audit-target {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+
+.audit-dur {
+  font-size: 10px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}

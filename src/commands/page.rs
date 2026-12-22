@@ -2199,6 +2199,117 @@ pub fn watch(
     Ok(())
 }
 
+pub fn storage(
+    cfg: &ConnConfig,
+    tab_id: &str,
+    kind: &str,
+    filter: Option<&str>,
+    remove_key: Option<&str>,
+    clear: bool,
+    limit: usize,
+) -> Result<()> {
+    let data = storage_json(cfg, tab_id, kind, filter, remove_key, clear, limit)?;
+    if cfg.json {
+        return print_json(&data);
+    }
+    if remove_key.is_some() || clear {
+        println!(
+            "Updated {kind} storage on tab {tab_id} (removed={}).",
+            data["removed"].as_u64().unwrap_or(0)
+        );
+        return Ok(());
+    }
+    let items = data["entries"].as_array().cloned().unwrap_or_default();
+    if items.is_empty() {
+        println!("No {kind} storage entries matched on tab {tab_id}.");
+        return Ok(());
+    }
+    let mut lines = Vec::new();
+    for item in items {
+        let store = item["storage"].as_str().unwrap_or("local");
+        let k = sanitize_untrusted(item["key"].as_str().unwrap_or(""));
+        let v = sanitize_untrusted(item["value"].as_str().unwrap_or(""));
+        lines.push(format!("[{store}] {k} = {v}"));
+    }
+    println!("{}", wrap_untrusted(&lines.join("\n")));
+    Ok(())
+}
+
+pub(crate) fn storage_json(
+    cfg: &ConnConfig,
+    tab_id: &str,
+    kind: &str,
+    filter: Option<&str>,
+    remove_key: Option<&str>,
+    clear: bool,
+    limit: usize,
+) -> Result<Value> {
+    let kind_json = serde_json::to_string(kind)?;
+    let filter_json = serde_json::to_string(&filter.unwrap_or("").trim().to_lowercase())?;
+    let remove_json = serde_json::to_string(&remove_key.unwrap_or(""))?;
+    let frame_body = format!(
+        r#"
+        const storeKind = {kind_json}.toLowerCase();
+        const needle = {filter_json};
+        const removeKey = {remove_json};
+        const doClear = {clear};
+        const maxItems = Math.max(1, {limit});
+
+        const targets = [];
+        if (storeKind === "local" || storeKind === "all") {{
+          if (content.localStorage) targets.push(["local", content.localStorage]);
+        }}
+        if (storeKind === "session" || storeKind === "all") {{
+          if (content.sessionStorage) targets.push(["session", content.sessionStorage]);
+        }}
+
+        let removed = 0;
+        if (doClear) {{
+          for (const [, st] of targets) {{
+            removed += st.length;
+            st.clear();
+          }}
+        }} else if (removeKey) {{
+          for (const [, st] of targets) {{
+            if (st.getItem(removeKey) !== null) {{
+              st.removeItem(removeKey);
+              removed += 1;
+            }}
+          }}
+        }}
+
+        const entries = [];
+        for (const [name, st] of targets) {{
+          for (let i = 0; i < st.length; i++) {{
+            const k = st.key(i);
+            if (k === null) continue;
+            const v = String(st.getItem(k) ?? "");
+            if (needle && !k.toLowerCase().includes(needle) && !v.toLowerCase().includes(needle)) {{
+              continue;
+            }}
+            entries.push({{
+              storage: name,
+              key: k.slice(0, 200),
+              value: v.slice(0, 500),
+              truncated: v.length > 500,
+            }});
+            if (entries.length >= maxItems) break;
+          }}
+          if (entries.length >= maxItems) break;
+        }}
+
+        sendAsyncMessage(__msgId, {{
+          ok: true,
+          url: content.location?.href || "",
+          removed,
+          count: entries.length,
+          entries,
+        }});
+        "#
+    );
+    run_page_frame_script(cfg, tab_id, &frame_body, 6_000)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

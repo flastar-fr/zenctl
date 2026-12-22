@@ -13,6 +13,8 @@ const els = {
   exportBtn: document.getElementById("export-btn"),
   historyBtn: document.getElementById("history-btn"),
   historyDrawer: document.getElementById("history-drawer"),
+  auditBtn: document.getElementById("audit-btn"),
+  auditDrawer: document.getElementById("audit-drawer"),
   newChatBtn: document.getElementById("new-chat-btn"),
   settingsBtn: document.getElementById("settings-btn"),
   controlsBar: document.getElementById("controls-bar"),
@@ -30,6 +32,7 @@ const els = {
   banner: document.getElementById("banner"),
   messages: document.getElementById("messages"),
   mentionMenu: document.getElementById("mention-menu"),
+  quickModelMenu: document.getElementById("quick-model-menu"),
   attachmentsStrip: document.getElementById("attachments-strip"),
   fileInput: document.getElementById("file-input"),
   attachBtn: document.getElementById("attach-btn"),
@@ -48,6 +51,10 @@ let mentionSelectedIdx = 0;
 let mentionRange = null;
 let pendingAttachments = [];
 let dragDepth = 0;
+let promptHistory = [];
+let historyCursor = -1;
+let historyDraft = "";
+let auditOnlyErrors = false;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 12 * 1024 * 1024;
 
@@ -800,7 +807,107 @@ function render(state) {
   renderBanner(state);
   renderWorkspaces(state);
   renderMessages(state);
+  if (Array.isArray(state.messages)) {
+    const userPrompts = state.messages
+      .filter((m) => m && m.role === "user" && typeof m.text === "string" && m.text.trim())
+      .map((m) => m.text);
+    for (const p of userPrompts) {
+      if (promptHistory[promptHistory.length - 1] !== p) {
+        promptHistory.push(p);
+      }
+    }
+    if (promptHistory.length > 50) {
+      promptHistory = promptHistory.slice(-50);
+    }
+  }
   renderComposer(state);
+}
+
+function renderQuickModelMenu() {
+  if (!els.quickModelMenu || !currentState) return;
+  clearNode(els.quickModelMenu);
+  for (const g of groupedModels) {
+    const row = document.createElement("div");
+    row.className = "quick-model-row";
+
+    const name = document.createElement("span");
+    name.className = "quick-model-name";
+    name.textContent = g.label;
+    row.appendChild(name);
+
+    const effs = document.createElement("div");
+    effs.className = "quick-model-efforts";
+    for (const v of g.variants) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "quick-effort-btn" + (v.id === currentState.model ? " active" : "");
+      btn.textContent = v.effort || "Def";
+      btn.addEventListener("click", () => {
+        browser.runtime.sendMessage({ type: "set_model_session", model: v.id });
+        els.quickModelMenu.classList.add("hidden");
+      });
+      effs.appendChild(btn);
+    }
+    row.appendChild(effs);
+    els.quickModelMenu.appendChild(row);
+  }
+}
+
+async function loadAndRenderAuditDrawer() {
+  if (!els.auditDrawer) return;
+  clearNode(els.auditDrawer);
+  const head = document.createElement("div");
+  head.className = "audit-head";
+  const title = document.createElement("span");
+  title.className = "audit-title";
+  title.textContent = "Activité MCP récente";
+  const filterBtn = document.createElement("button");
+  filterBtn.type = "button";
+  filterBtn.className = "meta-action-btn";
+  filterBtn.textContent = auditOnlyErrors ? "Afficher tout" : "Erreurs uniquement";
+  filterBtn.addEventListener("click", () => {
+    auditOnlyErrors = !auditOnlyErrors;
+    loadAndRenderAuditDrawer();
+  });
+  head.appendChild(title);
+  head.appendChild(filterBtn);
+  els.auditDrawer.appendChild(head);
+
+  try {
+    const res = await browser.runtime.sendMessage({ type: "get_audit_logs", limit: 40 });
+    let entries = Array.isArray(res && res.entries) ? res.entries.slice().reverse() : [];
+    if (auditOnlyErrors) entries = entries.filter((e) => !e.ok);
+    if (!entries.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-sub";
+      empty.style.marginTop = "2px";
+      empty.textContent = "Aucune entrée d'audit enregistrée.";
+      els.auditDrawer.appendChild(empty);
+      return;
+    }
+    for (const e of entries.slice(0, 30)) {
+      const row = document.createElement("div");
+      row.className = "audit-row";
+      const st = document.createElement("span");
+      st.className = "audit-status " + (e.ok ? "ok" : "err");
+      st.textContent = e.ok ? "OK" : "ERR";
+      const tool = document.createElement("span");
+      tool.className = "audit-tool";
+      tool.textContent = e.tool || "";
+      const tgt = document.createElement("span");
+      tgt.className = "audit-target";
+      tgt.textContent = e.error || e.target || "-";
+      tgt.title = e.error || e.target || "";
+      const dur = document.createElement("span");
+      dur.className = "audit-dur";
+      dur.textContent = `${e.durationMs || 0}ms`;
+      row.appendChild(st);
+      row.appendChild(tool);
+      row.appendChild(tgt);
+      row.appendChild(dur);
+      els.auditDrawer.appendChild(row);
+    }
+  } catch (_) {}
 }
 
 function autoResizeInput() {
@@ -1143,6 +1250,12 @@ function sendPrompt(text) {
   const prompt = String(text !== undefined ? text : els.promptInput.value).trim();
   const attachmentsToSend = pendingAttachments.slice();
   if (!prompt && attachmentsToSend.length === 0) return;
+  if (prompt && promptHistory[promptHistory.length - 1] !== prompt) {
+    promptHistory.push(prompt);
+    if (promptHistory.length > 50) promptHistory = promptHistory.slice(-50);
+  }
+  historyCursor = -1;
+  historyDraft = "";
   hideMentionMenu();
   els.promptInput.value = "";
   pendingAttachments = [];
@@ -1191,6 +1304,39 @@ els.promptInput.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
       ev.preventDefault();
       hideMentionMenu();
+      return;
+    }
+  }
+
+  if (mentionCandidates.length === 0) {
+    if (ev.key === "ArrowUp" && promptHistory.length > 0) {
+      const val = els.promptInput.value;
+      if (historyCursor === -1 && val === "") {
+        ev.preventDefault();
+        historyDraft = val;
+        historyCursor = promptHistory.length - 1;
+        els.promptInput.value = promptHistory[historyCursor];
+        autoResizeInput();
+        return;
+      }
+      if (historyCursor > 0) {
+        ev.preventDefault();
+        historyCursor -= 1;
+        els.promptInput.value = promptHistory[historyCursor];
+        autoResizeInput();
+        return;
+      }
+    }
+    if (ev.key === "ArrowDown" && historyCursor !== -1) {
+      ev.preventDefault();
+      if (historyCursor < promptHistory.length - 1) {
+        historyCursor += 1;
+        els.promptInput.value = promptHistory[historyCursor];
+      } else {
+        historyCursor = -1;
+        els.promptInput.value = historyDraft;
+      }
+      autoResizeInput();
       return;
     }
   }
@@ -1297,7 +1443,30 @@ if (appRoot) {
 els.historyBtn.addEventListener("click", () => {
   const hidden = els.historyDrawer.classList.toggle("hidden");
   els.historyBtn.classList.toggle("active", !hidden);
+  if (!hidden && els.auditDrawer) {
+    els.auditDrawer.classList.add("hidden");
+    if (els.auditBtn) els.auditBtn.classList.remove("active");
+  }
 });
+
+if (els.auditBtn && els.auditDrawer) {
+  els.auditBtn.addEventListener("click", () => {
+    const hidden = els.auditDrawer.classList.toggle("hidden");
+    els.auditBtn.classList.toggle("active", !hidden);
+    if (!hidden) {
+      els.historyDrawer.classList.add("hidden");
+      els.historyBtn.classList.remove("active");
+      loadAndRenderAuditDrawer();
+    }
+  });
+}
+
+if (els.modelBadge && els.quickModelMenu) {
+  els.modelBadge.addEventListener("click", () => {
+    const hidden = els.quickModelMenu.classList.toggle("hidden");
+    if (!hidden) renderQuickModelMenu();
+  });
+}
 
 els.settingsBtn.addEventListener("click", () => {
   const hidden = els.controlsBar.classList.toggle("hidden");

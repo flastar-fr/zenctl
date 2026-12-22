@@ -4,10 +4,12 @@ pub mod extras;
 pub mod folders;
 pub mod media_history;
 pub mod page;
+pub mod rules;
 pub mod self_update;
 pub mod snapshots;
 pub mod status;
 pub mod tabs;
+pub mod workflows;
 pub mod workspaces;
 
 use crate::js::JS_HELPERS;

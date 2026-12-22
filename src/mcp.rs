@@ -44,7 +44,8 @@ fn mcp_tools(allow_eval: bool) -> Value {
                     "folder": { "type": "string" },
                     "search": { "type": "string" },
                     "pinned": { "type": "boolean" },
-                    "unloaded": { "type": "boolean" }
+                    "unloaded": { "type": "boolean" },
+                    "stale": { "type": "string", "description": "Filter non-active tabs idle for at least e.g. 30m, 6h, 2d" }
                 }
             }
         },
@@ -385,6 +386,46 @@ fn mcp_tools(allow_eval: bool) -> Value {
             }
         },
         {
+            "name": "zen_page_storage",
+            "description": "Inspect or clear localStorage/sessionStorage entries on a loaded HTTP(S) tab.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tabId": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["local", "session", "all"], "default": "local" },
+                    "filter": { "type": "string" },
+                    "remove": { "type": "string" },
+                    "clear": { "type": "boolean", "default": false },
+                    "limit": { "type": "integer", "default": 50 }
+                },
+                "required": ["tabId"]
+            }
+        },
+        {
+            "name": "zen_tidy_tabs",
+            "description": "Apply configured routing rules (~/.config/zenctl/rules.json) to move/organize unpinned tabs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workspace": { "type": "string" },
+                    "dryRun": { "type": "boolean", "default": false }
+                }
+            }
+        },
+        {
+            "name": "zen_run_workflow",
+            "description": "Execute a declarative workflow from ~/.config/zenctl/workflows/*.json.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workflow": { "type": "string" },
+                    "tabId": { "type": "string" },
+                    "vars": { "type": "object", "additionalProperties": { "type": "string" } }
+                },
+                "required": ["workflow"]
+            }
+        },
+        {
             "name": "zen_page_scroll",
             "description": "Scroll a page (up|down|top|bottom) or scroll an element into view.",
             "inputSchema": {
@@ -681,40 +722,54 @@ fn call_tool(cfg: &ConnConfig, name: &str, args: &Value, allow_eval: bool) -> an
                 &[json!(ws)],
             )?)
         }
-        "zen_list_tabs" => Ok(cfg.run_js(
-            r#"
-            const [wsQ, fQ, search, pinned, unloaded] = arguments;
-            const win = getMainWindow();
-            const wsId = wsQ ? resolveWorkspace(win, wsQ).uuid : null;
-            const fId = fQ ? findFolderByIdOrQuery(fQ, wsId).folder.id : null;
-            const q = search ? String(search).toLowerCase() : null;
-            const wins = getBrowserWindows();
-            const out = [];
-            for (let i = 0; i < wins.length; i++) {
-              const w = wins[i];
-              const wsMap = makeWsNameMap(w);
-              for (const tab of getWindowTabs(w)) {
-                if (tab.hasAttribute("zen-empty-tab") || tab.closing) continue;
-                const tabWsId = tab.getAttribute("zen-workspace-id") || null;
-                if (wsId !== null && tabWsId !== wsId) continue;
-                if (fId !== null && !tabBelongsToFolderRecursive(tab, fId)) continue;
-                const t = serializeTab(tab, i, wsMap);
-                if (pinned && !t.pinned) continue;
-                if (unloaded && !t.unloaded) continue;
-                if (q && !(`${t.title}\n${t.url}`.toLowerCase().includes(q))) continue;
-                out.push(t);
-              }
-            }
-            return out;
-            "#,
-            &[
-                args.get("workspace").cloned().unwrap_or(Value::Null),
-                args.get("folder").cloned().unwrap_or(Value::Null),
-                args.get("search").cloned().unwrap_or(Value::Null),
-                json!(args.get("pinned").and_then(Value::as_bool).unwrap_or(false)),
-                json!(args.get("unloaded").and_then(Value::as_bool).unwrap_or(false)),
-            ],
-        )?),
+        "zen_list_tabs" => {
+            let stale_ms = args
+                .get("stale")
+                .and_then(Value::as_str)
+                .map(crate::commands::tabs::parse_duration_secs)
+                .transpose()?
+                .map(|s| s.saturating_mul(1000));
+            Ok(cfg.run_js(
+                r#"
+                const [wsQ, fQ, search, pinned, unloaded, staleMs] = arguments;
+                const win = getMainWindow();
+                const wsId = wsQ ? resolveWorkspace(win, wsQ).uuid : null;
+                const fId = fQ ? findFolderByIdOrQuery(fQ, wsId).folder.id : null;
+                const q = search ? String(search).toLowerCase() : null;
+                const now = Date.now();
+                const wins = getBrowserWindows();
+                const out = [];
+                for (let i = 0; i < wins.length; i++) {
+                  const w = wins[i];
+                  const wsMap = makeWsNameMap(w);
+                  for (const tab of getWindowTabs(w)) {
+                    if (tab.hasAttribute("zen-empty-tab") || tab.closing) continue;
+                    const tabWsId = tab.getAttribute("zen-workspace-id") || null;
+                    if (wsId !== null && tabWsId !== wsId) continue;
+                    if (fId !== null && !tabBelongsToFolderRecursive(tab, fId)) continue;
+                    const t = serializeTab(tab, i, wsMap);
+                    if (pinned && !t.pinned) continue;
+                    if (unloaded && !t.unloaded) continue;
+                    if (q && !(`${t.title}\n${t.url}`.toLowerCase().includes(q))) continue;
+                    if (staleMs !== null) {
+                      const la = Number(tab.lastAccessed || 0);
+                      if (t.active || la <= 0 || (now - la) < staleMs) continue;
+                    }
+                    out.push(t);
+                  }
+                }
+                return out;
+                "#,
+                &[
+                    args.get("workspace").cloned().unwrap_or(Value::Null),
+                    args.get("folder").cloned().unwrap_or(Value::Null),
+                    args.get("search").cloned().unwrap_or(Value::Null),
+                    json!(args.get("pinned").and_then(Value::as_bool).unwrap_or(false)),
+                    json!(args.get("unloaded").and_then(Value::as_bool).unwrap_or(false)),
+                    json!(stale_ms),
+                ],
+            )?)
+        }
         "zen_read_tab" => {
             let tab_id = args.get("tabId").and_then(Value::as_str).unwrap_or("");
             let max_chars = args.get("maxChars").and_then(Value::as_u64).unwrap_or(12000) as usize;
@@ -1285,6 +1340,35 @@ fn call_tool(cfg: &ConnConfig, name: &str, args: &Value, allow_eval: bool) -> an
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
             page::network_json(cfg, tab_id, failed_only, clear, limit)
         }
+        "zen_page_storage" => {
+            let tab_id = args.get("tabId").and_then(Value::as_str).unwrap_or("");
+            let kind = args.get("kind").and_then(Value::as_str).unwrap_or("local");
+            let filter = args.get("filter").and_then(Value::as_str);
+            let remove = args.get("remove").and_then(Value::as_str);
+            let clear = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
+            page::storage_json(cfg, tab_id, kind, filter, remove, clear, limit)
+        }
+        "zen_tidy_tabs" => {
+            let ws = args.get("workspace").and_then(Value::as_str);
+            let dry_run = args.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
+            crate::commands::rules::tidy_json(cfg, ws, dry_run)
+        }
+        "zen_run_workflow" => {
+            let wf = args.get("workflow").and_then(Value::as_str).unwrap_or("");
+            let tab_id = args.get("tabId").and_then(Value::as_str);
+            let mut vars = std::collections::HashMap::new();
+            if let Some(obj) = args.get("vars").and_then(Value::as_object) {
+                for (k, v) in obj {
+                    let s = match v {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    vars.insert(k.clone(), s);
+                }
+            }
+            crate::commands::workflows::run_json(cfg, wf, tab_id, &vars)
+        }
         "zen_page_scroll" => {
             let tab_id = args.get("tabId").and_then(Value::as_str).unwrap_or("");
             let target = args.get("target").and_then(Value::as_str).unwrap_or("");
@@ -1547,7 +1631,7 @@ mod tests {
         )
         .unwrap();
         let tools = list_resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 43);
+        assert_eq!(tools.len(), 46);
         assert!(tools.iter().any(|t| t["name"] == "zen_read_tab"));
         assert!(tools.iter().any(|t| t["name"] == "zen_snapshot"));
         assert!(tools.iter().any(|t| t["name"] == "zen_page_inspect"));
@@ -1581,7 +1665,7 @@ mod tests {
         )
         .unwrap();
         let tools = list_enabled["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 44);
+        assert_eq!(tools.len(), 47);
         assert!(tools.iter().any(|t| t["name"] == "zen_eval"));
     }
 

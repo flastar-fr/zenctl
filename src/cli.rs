@@ -145,6 +145,9 @@ pub enum Command {
         /// Case-insensitive substring filter on title or URL
         #[arg(long)]
         search: Option<String>,
+        /// Only show non-active tabs not accessed for at least this duration (e.g. 30m, 6h, 2d, 1w)
+        #[arg(long)]
+        stale: Option<String>,
     },
 
     /// Open one or more URLs in a workspace (and optionally inside a folder)
@@ -507,6 +510,69 @@ pub enum Command {
         notify: bool,
     },
 
+    /// Unload (discard) non-pinned stale tabs not accessed for a given duration
+    Sleep {
+        /// Minimum idle duration (e.g. 30m, 6h, 2d, 1w)
+        #[arg(long, default_value = "24h")]
+        stale: String,
+        /// Restrict to a specific workspace
+        #[arg(long)]
+        ws: Option<String>,
+        /// Preview tabs that would be unloaded without discarding them
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// Manage automatic tab routing rules (~/.config/zenctl/rules.json)
+    Rules {
+        #[command(subcommand)]
+        command: RuleCommand,
+    },
+
+    /// Apply automatic routing rules to unpinned tabs
+    Tidy {
+        /// Restrict tidying to a specific workspace
+        #[arg(long)]
+        ws: Option<String>,
+        /// Preview planned moves without modifying tabs
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// Export a workspace (folders, tabs, split views) to a portable JSON file
+    WsExport {
+        /// Workspace UUID, name, or unique substring (defaults to active workspace)
+        #[arg(long)]
+        ws: Option<String>,
+        /// Output JSON path (or "-" for stdout)
+        #[arg(long)]
+        out: String,
+    },
+
+    /// Import a portable workspace JSON file into a new workspace
+    WsImport {
+        /// Input JSON file path
+        file: String,
+        /// Optional override name for the created workspace
+        #[arg(long)]
+        name: Option<String>,
+    },
+
+    /// List declarative workflows (~/.config/zenctl/workflows/*.json)
+    Workflows,
+
+    /// Run a declarative workflow file or name without AI tokens
+    Run {
+        /// Workflow name (from `zenctl workflows`) or path to a JSON file
+        workflow: String,
+        /// Optional starting tab ID
+        #[arg(long)]
+        tab: Option<String>,
+        /// Template variable `KEY=VALUE` (can be repeated)
+        #[arg(long = "var")]
+        var: Vec<String>,
+    },
+
     /// Inspect or clear the local AI action audit log (~/.local/share/zenctl/audit.jsonl)
     Logs {
         /// Maximum number of recent entries to display
@@ -531,6 +597,28 @@ pub enum Command {
         /// GitHub repository in owner/name format
         #[arg(long, default_value = "flastar-fr/zenctl")]
         repo: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RuleCommand {
+    /// List configured routing rules
+    List,
+    /// Add a routing rule (URL pattern -> workspace and optional folder)
+    Add {
+        /// URL substring or glob pattern (e.g. "*github.com*")
+        pattern: String,
+        /// Destination workspace (UUID, name, or substring)
+        #[arg(long)]
+        ws: String,
+        /// Optional destination folder name
+        #[arg(long)]
+        folder: Option<String>,
+    },
+    /// Remove a routing rule by ID (e.g. rule-1) or exact pattern
+    Remove {
+        /// Rule ID or pattern
+        id_or_pattern: String,
     },
 }
 
@@ -925,6 +1013,27 @@ pub enum PageCommand {
         #[arg(long)]
         tables: bool,
         /// Maximum number of items to return
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+
+    /// Inspect or clear localStorage/sessionStorage on a loaded HTTP(S) tab
+    Storage {
+        /// Tab ID (from `zenctl tabs`)
+        tab_id: String,
+        /// Storage kind ("local", "session", or "all")
+        #[arg(long, default_value = "local", value_parser = ["local", "session", "all"])]
+        kind: String,
+        /// Case-insensitive substring filter on key or value
+        #[arg(long)]
+        filter: Option<String>,
+        /// Remove a specific key from the selected storage
+        #[arg(long)]
+        remove: Option<String>,
+        /// Clear all keys from the selected storage
+        #[arg(long)]
+        clear: bool,
+        /// Maximum number of entries to return
         #[arg(long, default_value_t = 50)]
         limit: usize,
     },

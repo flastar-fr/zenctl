@@ -915,6 +915,21 @@ pub fn run_native_host(host: String, port: u16, timeout: u64) -> Result<()> {
                     );
                 }
             }
+            "get_audit_logs" => {
+                let limit = msg.get("limit").and_then(Value::as_u64).unwrap_or(40) as usize;
+                let entries = crate::audit::audit_path()
+                    .and_then(|p| crate::audit::read_entries(&p, limit, None).ok())
+                    .unwrap_or_default();
+                send_msg(
+                    &stdout,
+                    json!({
+                        "type": "audit_logs",
+                        "id": id,
+                        "ok": true,
+                        "entries": entries,
+                    }),
+                );
+            }
             "focus_ui" => {
                 let mode = msg
                     .get("mode")

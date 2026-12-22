@@ -24,6 +24,9 @@
           <button id="history-btn" class="icon-btn" type="button" title="Historique des conversations" aria-label="Historique des conversations">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
           </button>
+          <button id="audit-btn" class="icon-btn" type="button" title="Activité &amp; journal d'audit MCP" aria-label="Activité et journal d'audit">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          </button>
           <button id="settings-btn" class="icon-btn" type="button" title="Modèle, instructions &amp; macros" aria-label="Modèle, instructions et macros">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
           </button>
@@ -34,6 +37,7 @@
       </header>
 
       <div id="history-drawer" class="drawer hidden"></div>
+      <div id="audit-drawer" class="drawer hidden"></div>
 
       <div id="controls-bar" class="controls-bar hidden">
         <div class="model-picker">
@@ -85,6 +89,7 @@
 
       <footer class="composer">
         <div id="mention-menu" class="mention-menu hidden"></div>
+        <div id="quick-model-menu" class="quick-model-menu hidden"></div>
         <div id="attachments-strip" class="attachments-strip hidden"></div>
         <div class="composer-row">
           <input id="file-input" type="file" multiple hidden />
@@ -102,8 +107,8 @@
           <button id="send-btn" class="send-btn" type="button">Envoyer</button>
         </div>
         <div class="composer-foot">
-          <span id="model-badge">Gemini · Helium · Medium · auto</span>
-          <span>@ onglet · / macro · Shift+Entrée</span>
+          <button id="model-badge" class="model-badge-btn" type="button" title="Changer rapidement de modèle ou d'effort">Gemini · Helium · Medium · auto</button>
+          <span>@ onglet · / macro · ↑ hist.</span>
         </div>
       </footer>
     </div>
