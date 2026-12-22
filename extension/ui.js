@@ -381,10 +381,13 @@ function renderHeader(state) {
     const ws = state.zenStatus.activeWorkspace || "";
     const tabs = state.zenStatus.tabs ?? 0;
     const folders = state.zenStatus.folders ?? 0;
-    els.statusMeta.textContent = `${ws} · ${tabs} onglets · ${folders} dossiers`;
+    els.statusMeta.textContent = [ws, `${tabs} onglets`, `${folders} dossiers`]
+      .filter(Boolean)
+      .join(" · ");
   } else {
     els.statusMeta.textContent = "Connecté";
   }
+  els.statusMeta.title = els.statusMeta.textContent;
 }
 
 function renderBanner(state) {
@@ -632,7 +635,7 @@ function renderMessages(state) {
         const undo = document.createElement("button");
         undo.type = "button";
         undo.className = "undo-btn";
-        undo.textContent = "Annuler (restaurer)";
+        undo.textContent = "Restaurer onglets";
         undo.title = "Restaurer les onglets fermés depuis le snapshot automatique";
         undo.addEventListener("click", () => {
           browser.runtime.sendMessage({ type: "undo_last_run" });
@@ -882,7 +885,7 @@ function updateMentionSuggestions() {
         kind: "TAB",
         label: title.slice(0, 60),
         id: t.id,
-        display: `${title} (${t.workspaceName || "-"})`,
+        display: t.workspaceName ? `${title} (${t.workspaceName})` : title,
       });
     }
     if (items.length >= 10) break;

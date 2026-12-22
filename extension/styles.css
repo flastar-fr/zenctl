@@ -82,7 +82,9 @@ body.mode-sidebar {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
 }
 
 .status-dot {
@@ -124,15 +126,26 @@ body.mode-sidebar {
 
 .icon-btn {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-muted);
   border-radius: 7px;
-  padding: 4px 7px;
+  min-width: 28px;
+  height: 28px;
+  padding: 4px;
   font-size: 12px;
   font-family: inherit;
   cursor: pointer;
   line-height: 1.2;
+}
+
+@media (max-width: 300px) {
+  .status-meta {
+    display: none;
+  }
 }
 
 .icon-btn:hover {
@@ -153,8 +166,9 @@ body.mode-sidebar {
   padding: 8px 10px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
   flex-shrink: 0;
-  max-height: 280px;
+  max-height: min(280px, 50vh);
   overflow-y: auto;
 }
 
@@ -280,7 +294,11 @@ body.mode-sidebar {
   background: var(--bg);
   overflow-x: auto;
   flex-shrink: 0;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+}
+
+.ws-strip::-webkit-scrollbar {
+  display: none;
 }
 
 .ws-strip.hidden {
@@ -397,6 +415,7 @@ body.mode-sidebar {
 .msg-user {
   align-self: flex-end;
   max-width: 88%;
+  min-width: 0;
   background: var(--surface-muted);
   border: 1px solid var(--border);
   border-radius: var(--radius) var(--radius) 3px var(--radius);
@@ -512,6 +531,12 @@ body.mode-sidebar {
   font-size: 11.5px;
   color: var(--text-muted);
   user-select: none;
+}
+
+.tool-group > summary:focus-visible,
+.tool-chip summary:focus-visible {
+  outline: 2px solid var(--accent-soft);
+  outline-offset: -2px;
 }
 
 .tool-group > summary::-webkit-details-marker {
@@ -676,10 +701,16 @@ body.mode-sidebar {
   border-radius: 5px;
   background: rgba(255, 255, 255, 0.16);
   border: 1px solid rgba(255, 255, 255, 0.25);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .composer-input {
   flex: 1;
+  min-width: 0;
+  overflow-y: auto;
   resize: none;
   min-height: 38px;
   max-height: 120px;
@@ -817,8 +848,9 @@ body.mode-sidebar {
 .drawer {
   background: var(--surface);
   border-bottom: 1px solid var(--border);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
   padding: 6px 10px;
-  max-height: 200px;
+  max-height: min(200px, 40vh);
   overflow-y: auto;
   display: flex;
   flex-direction: column;

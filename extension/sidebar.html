@@ -15,16 +15,24 @@
           <span id="status-meta" class="status-meta">Connexion…</span>
         </div>
         <div class="topbar-actions">
-          <button id="export-btn" class="icon-btn" type="button" title="Exporter la conversation en Markdown">Export</button>
-          <button id="history-btn" class="icon-btn" type="button" title="Historique des conversations">Hist.</button>
-          <button id="settings-btn" class="icon-btn active" type="button" title="Modèle, instructions &amp; macros">Réglages</button>
-          <button id="new-chat-btn" class="icon-btn" type="button" title="Nouvelle conversation">+ New</button>
+          <button id="export-btn" class="icon-btn" type="button" title="Exporter la conversation en Markdown" aria-label="Exporter la conversation en Markdown">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          </button>
+          <button id="history-btn" class="icon-btn" type="button" title="Historique des conversations" aria-label="Historique des conversations">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+          </button>
+          <button id="settings-btn" class="icon-btn" type="button" title="Modèle, instructions &amp; macros" aria-label="Modèle, instructions et macros">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+          </button>
+          <button id="new-chat-btn" class="icon-btn" type="button" title="Nouvelle conversation" aria-label="Nouvelle conversation">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
         </div>
       </header>
 
       <div id="history-drawer" class="drawer hidden"></div>
 
-      <div id="controls-bar" class="controls-bar">
+      <div id="controls-bar" class="controls-bar hidden">
         <div class="model-picker">
           <select id="model-family-select" class="model-select" aria-label="Modèle"></select>
           <select id="model-effort-select" class="model-select effort" aria-label="Effort"></select>
@@ -83,7 +91,7 @@
             class="composer-input"
             rows="1"
             autofocus
-            placeholder="Demande à agy… (@ pour citer un onglet, Entrée)"
+            placeholder="Demande à agy… (@ onglet, / macro)"
           ></textarea>
           <button id="send-btn" class="send-btn" type="button">Envoyer</button>
         </div>
