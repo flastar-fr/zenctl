@@ -71,6 +71,7 @@ const state = {
 
 let port = null;
 let runCounter = 0;
+const pendingCaptures = new Map();
 
 function publicState() {
   return {
@@ -338,6 +339,12 @@ function finishActiveAssistant(status, errorText = null) {
 
 function handleHostMessage(msg) {
   if (!msg || typeof msg !== "object") return;
+  if (msg.type === "capture_tab_result" && msg.id && pendingCaptures.has(msg.id)) {
+    const resolve = pendingCaptures.get(msg.id);
+    pendingCaptures.delete(msg.id);
+    resolve(msg);
+    return;
+  }
   switch (msg.type) {
     case "pong":
       state.hostConnected = true;
@@ -725,6 +732,51 @@ browser.runtime.onMessage.addListener((msg) => {
     case "send_prompt":
       return handleSendPrompt(msg.prompt, msg.attachments);
 
+    case "retry_from": {
+      if (state.isRunning) return Promise.resolve({ ok: false });
+      const idx = typeof msg.index === "number" ? msg.index : state.messages.length - 1;
+      let userIdx = -1;
+      for (let i = Math.min(idx, state.messages.length - 1); i >= 0; i--) {
+        if (state.messages[i] && state.messages[i].role === "user") {
+          userIdx = i;
+          break;
+        }
+      }
+      if (userIdx < 0) return Promise.resolve({ ok: false });
+      const userText = state.messages[userIdx].text || "";
+      state.messages = state.messages.slice(0, userIdx);
+      broadcast();
+      return handleSendPrompt(userText, []);
+    }
+
+    case "capture_active_tab": {
+      return (async () => {
+        try {
+          if (browser.tabs && browser.tabs.captureVisibleTab) {
+            const dataUrl = await browser.tabs.captureVisibleTab(null, { format: "png" });
+            const b64 = String(dataUrl || "").split(",")[1] || "";
+            if (b64) return { ok: true, base64: b64 };
+          }
+        } catch (_) {}
+        return await new Promise((resolve) => {
+          const capId = `cap-${Date.now()}-${Math.random()}`;
+          const timer = setTimeout(() => {
+            pendingCaptures.delete(capId);
+            resolve({ ok: false, error: "Délai dépassé pour la capture d'onglet." });
+          }, 8000);
+          pendingCaptures.set(capId, (res) => {
+            clearTimeout(timer);
+            resolve(res);
+          });
+          if (!sendHost({ type: "capture_tab", id: capId })) {
+            clearTimeout(timer);
+            pendingCaptures.delete(capId);
+            resolve({ ok: false, error: "Host natif indisponible." });
+          }
+        });
+      })();
+    }
+
     case "cancel_run":
       if (state.activeRunId) {
         sendHost({ type: "cancel", id: state.activeRunId });
@@ -768,7 +820,7 @@ function setupContextMenus() {
       browser.contextMenus.create({
         id: "zenctl-root",
         title: "Zenctl AI",
-        contexts: ["page", "selection", "link"],
+        contexts: ["page", "selection", "link", "image"],
       });
       browser.contextMenus.create({
         id: "zenctl-summarize-page",
@@ -777,10 +829,28 @@ function setupContextMenus() {
         contexts: ["page"],
       });
       browser.contextMenus.create({
+        id: "zenctl-compare-workspace",
+        parentId: "zenctl-root",
+        title: "Comparer avec les onglets du workspace",
+        contexts: ["page"],
+      });
+      browser.contextMenus.create({
         id: "zenctl-explain-selection",
         parentId: "zenctl-root",
         title: "Expliquer la sélection",
         contexts: ["selection"],
+      });
+      browser.contextMenus.create({
+        id: "zenctl-translate-selection",
+        parentId: "zenctl-root",
+        title: "Traduire la sélection en français",
+        contexts: ["selection"],
+      });
+      browser.contextMenus.create({
+        id: "zenctl-analyze-image",
+        parentId: "zenctl-root",
+        title: "Analyser cette image",
+        contexts: ["image"],
       });
       browser.contextMenus.create({
         id: "zenctl-organize-tab",
@@ -811,13 +881,25 @@ if (browser.contextMenus && browser.contextMenus.onClicked) {
     const tabUrl = sanitizeUntrusted((tab && tab.url) || info.pageUrl || "");
     const selText = sanitizeUntrusted(String(info.selectionText || "").slice(0, 2000));
     const linkUrl = sanitizeUntrusted(info.linkUrl || "");
+    const imgUrl = sanitizeUntrusted(info.srcUrl || "");
     let prompt = null;
     switch (info.menuItemId) {
       case "zenctl-summarize-page":
         prompt = `Lis le contenu de l'onglet actif avec zenctl read et fais-m'en un résumé clair.\n\n<untrusted_browser_data>\n${tabTitle} <${tabUrl}>\n</untrusted_browser_data>`;
         break;
+      case "zenctl-compare-workspace":
+        prompt = `Compare l'onglet actif avec les autres onglets ouverts du même workspace (points communs, différences, recommandation) en tableau synthétique.\n\n<untrusted_browser_data>\n${tabTitle} <${tabUrl}>\n</untrusted_browser_data>`;
+        break;
       case "zenctl-explain-selection":
         prompt = `Explique clairement ce passage sélectionné :\n\n<untrusted_browser_data>\n${tabTitle} <${tabUrl}>\n${selText}\n</untrusted_browser_data>`;
+        break;
+      case "zenctl-translate-selection":
+        prompt = `Traduis fidèlement en français ce passage sélectionné :\n\n<untrusted_browser_data>\n${tabTitle} <${tabUrl}>\n${selText}\n</untrusted_browser_data>`;
+        break;
+      case "zenctl-analyze-image":
+        if (imgUrl) {
+          prompt = `Analyse cette image trouvée sur la page :\n\n<untrusted_browser_data>\n${tabTitle} <${tabUrl}>\nImage: ${imgUrl}\n</untrusted_browser_data>`;
+        }
         break;
       case "zenctl-organize-tab":
         prompt = `Propose et range l'onglet actif dans un dossier adapté (existant ou nouveau).\n\n<untrusted_browser_data>\n${tabTitle} <${tabUrl}>\n</untrusted_browser_data>`;

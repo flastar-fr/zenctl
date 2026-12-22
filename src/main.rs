@@ -1,5 +1,6 @@
 #![recursion_limit = "256"]
 
+mod audit;
 mod cli;
 mod commands;
 mod js;
@@ -63,12 +64,17 @@ Folders:
 Page interaction (HTTP/HTTPS tabs, traverses Shadow DOM):
   zenctl page inspect <TAB_ID> [--filter TEXT] [--limit 80]
   zenctl page click <TAB_ID> <REF|SELECTOR> | type <TAB_ID> <REF|SELECTOR> <TEXT> [--clear] [--enter]
-  zenctl page wait <TAB_ID> [--text TEXT] [--selector SEL] [--timeout 10]
+  zenctl page fill <TAB_ID> --fields JSON | --field TARGET=VALUE [--submit]
+  zenctl page wait <TAB_ID> [--text TEXT] [--selector SEL] [--hidden] [--url-contains STR] [--timeout 10]
+  zenctl page console <TAB_ID> [--level all|error|warn|log] | network <TAB_ID> [--failed-only]
   zenctl page scroll <TAB_ID> <up|down|top|bottom|REF|SELECTOR> | press <TAB_ID> <KEY>
   zenctl page upload <TAB_ID> <REF|SELECTOR> <FILE...>
   zenctl page navigate <TAB_ID> <URL> | back <TAB_ID> | forward <TAB_ID>
   zenctl page select <TAB_ID> <REF|SELECTOR> <OPTION> | extract <TAB_ID> [--links] [--tables] [--selector SEL]
   zenctl page screenshot <TAB_ID> [--selector SEL] --out <PATH> [--scale 1.0]
+  zenctl read <TAB_ID> [--outline | --section INDEX|QUERY]
+  zenctl watch <TAB_ID> [--selector SEL] [--text STR] [--once] [--notify]
+  zenctl logs [--limit 50] [--tool NAME] [--clear]
 
 Sessions:
   zenctl session save <NAME> | list | show <NAME> | switch <NAME> [--keep-current] | delete <NAME>
@@ -236,7 +242,12 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
             bypass_cache,
         } => tabs::reload(cfg, &tab_ids, bypass_cache),
         Command::Unload { tab_ids } => tabs::unload(cfg, &tab_ids),
-        Command::Read { tab_id, max_chars } => tabs::read(cfg, &tab_id, max_chars),
+        Command::Read {
+            tab_id,
+            max_chars,
+            outline,
+            section,
+        } => tabs::read(cfg, &tab_id, max_chars, outline, section.as_deref()),
         Command::SearchContent {
             query,
             ws,
@@ -373,8 +384,44 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
                 tab_id,
                 text,
                 selector,
+                hidden,
+                url_contains,
                 timeout,
-            } => page::wait(cfg, &tab_id, text.as_deref(), selector.as_deref(), timeout),
+            } => page::wait(
+                cfg,
+                &tab_id,
+                text.as_deref(),
+                selector.as_deref(),
+                hidden,
+                url_contains.as_deref(),
+                timeout,
+            ),
+            PageCommand::Fill {
+                tab_id,
+                fields_json,
+                field,
+                append,
+                submit,
+            } => page::fill(
+                cfg,
+                &tab_id,
+                fields_json.as_deref(),
+                &field,
+                !append,
+                submit,
+            ),
+            PageCommand::Console {
+                tab_id,
+                level,
+                clear,
+                limit,
+            } => page::console(cfg, &tab_id, &level, clear, limit),
+            PageCommand::Network {
+                tab_id,
+                failed_only,
+                clear,
+                limit,
+            } => page::network(cfg, &tab_id, failed_only, clear, limit),
             PageCommand::Scroll { tab_id, target } => page::scroll(cfg, &tab_id, &target),
             PageCommand::Press { tab_id, key } => page::press(cfg, &tab_id, &key),
             PageCommand::Upload {
@@ -407,6 +454,27 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
         Command::Eval { js, args } => eval::eval(cfg, &js, &args),
         Command::NativeHost => native_host::run_native_host(cfg.host.clone(), cfg.port, cfg.timeout),
         Command::Mcp { allow_eval } => mcp::run_mcp_server(cfg, allow_eval),
+        Command::Watch {
+            tab_id,
+            selector,
+            text,
+            interval,
+            timeout,
+            once,
+            notify,
+        } => page::watch(
+            cfg,
+            &tab_id,
+            selector.as_deref(),
+            text.as_deref(),
+            interval,
+            timeout,
+            once,
+            notify,
+        ),
+        Command::Logs { limit, tool, clear } => {
+            audit::show_logs(cfg, limit, tool.as_deref(), clear)
+        }
         Command::SelfUpdate { check, force, repo } => self_update::run(cfg, check, force, &repo),
     }
 }

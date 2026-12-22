@@ -1,7 +1,7 @@
 use crate::commands::{print_json, ConnConfig};
 use crate::js::JS_HELPERS;
 use crate::marionette::MarionetteClient;
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -780,9 +780,11 @@ pub fn wait(
     tab_id: &str,
     text: Option<&str>,
     selector: Option<&str>,
+    hidden: bool,
+    url_contains: Option<&str>,
     timeout_secs: u64,
 ) -> Result<()> {
-    let data = wait_json(cfg, tab_id, text, selector, timeout_secs)?;
+    let data = wait_json(cfg, tab_id, text, selector, hidden, url_contains, timeout_secs)?;
     if cfg.json {
         return print_json(&data);
     }
@@ -796,30 +798,41 @@ pub(crate) fn wait_json(
     tab_id: &str,
     text: Option<&str>,
     selector: Option<&str>,
+    hidden: bool,
+    url_contains: Option<&str>,
     timeout_secs: u64,
 ) -> Result<Value> {
     let text_needle = text.map(str::trim).filter(|s| !s.is_empty());
     let sel_needle = selector.map(str::trim).filter(|s| !s.is_empty());
-    if text_needle.is_none() && sel_needle.is_none() {
-        bail!("`zenctl page wait` requires --text and/or --selector.");
+    let url_needle = url_contains.map(str::trim).filter(|s| !s.is_empty());
+    if text_needle.is_none() && sel_needle.is_none() && url_needle.is_none() {
+        bail!("`zenctl page wait` requires --text, --selector, and/or --url-contains.");
     }
 
     let timeout_ms = timeout_secs.max(1).saturating_mul(1000);
     let text_json = serde_json::to_string(&text_needle.unwrap_or(""))?;
     let sel_json = serde_json::to_string(&sel_needle.unwrap_or(""))?;
+    let url_json = serde_json::to_string(&url_needle.unwrap_or(""))?;
 
     let frame_body = format!(
         r#"
         {FRAME_DOM_HELPERS}
         const waitText = {text_json}.toLowerCase();
         const waitSelector = {sel_json};
+        const waitUrl = {url_json}.toLowerCase();
+        const waitHidden = {hidden};
         const maxWaitMs = {timeout_ms};
         const started = Date.now();
 
         function checkMatch() {{
+          if (waitUrl) {{
+            const href = String(content.location?.href || "").toLowerCase();
+            if (!href.includes(waitUrl)) return false;
+          }}
           if (waitSelector) {{
             const el = deepQuerySelector(waitSelector);
-            if (!el || !isVisible(el)) return false;
+            const vis = !!(el && isVisible(el));
+            if (waitHidden ? vis : !vis) return false;
           }}
           if (waitText) {{
             let foundText = false;
@@ -830,7 +843,7 @@ pub(crate) fn wait_json(
                 break;
               }}
             }}
-            if (!foundText) return false;
+            if (waitHidden ? foundText : !foundText) return false;
           }}
           return true;
         }}
@@ -846,6 +859,7 @@ pub(crate) fn wait_json(
         sendAsyncMessage(__msgId, {{
           ok: true,
           matched: true,
+          hidden: waitHidden,
           elapsedMs: Date.now() - started,
           url: content.location?.href || "",
         }});
@@ -1727,6 +1741,464 @@ pub(crate) fn screenshot_json(
     }))
 }
 
+pub fn parse_fill_specs(fields_json: Option<&str>, field_pairs: &[String]) -> Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    if let Some(raw) = fields_json {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let val: Value = serde_json::from_str(trimmed)
+                .context("invalid JSON for --fields (expected object or array of {target, value})")?;
+            match val {
+                Value::Object(map) => {
+                    for (k, v) in map {
+                        let s = match v {
+                            Value::String(s) => s,
+                            other => other.to_string(),
+                        };
+                        out.push((k, s));
+                    }
+                }
+                Value::Array(arr) => {
+                    for item in arr {
+                        let target = item
+                            .get("target")
+                            .and_then(Value::as_str)
+                            .context("each array item in --fields must have a string `target`")?
+                            .to_string();
+                        let val_s = match item.get("value") {
+                            Some(Value::String(s)) => s.clone(),
+                            Some(v) => v.to_string(),
+                            None => String::new(),
+                        };
+                        out.push((target, val_s));
+                    }
+                }
+                _ => bail!("--fields JSON must be an object or array"),
+            }
+        }
+    }
+    for pair in field_pairs {
+        let (k, v) = pair
+            .split_once('=')
+            .with_context(|| format!("invalid --field '{pair}': expected TARGET=VALUE"))?;
+        out.push((k.trim().to_string(), v.to_string()));
+    }
+    if out.is_empty() {
+        bail!("`zenctl page fill` requires --fields JSON and/or at least one --field TARGET=VALUE");
+    }
+    Ok(out)
+}
+
+pub fn fill(
+    cfg: &ConnConfig,
+    tab_id: &str,
+    fields_json: Option<&str>,
+    field_pairs: &[String],
+    clear: bool,
+    submit: bool,
+) -> Result<()> {
+    let pairs = parse_fill_specs(fields_json, field_pairs)?;
+    let data = fill_json(cfg, tab_id, &pairs, clear, submit)?;
+    if cfg.json {
+        return print_json(&data);
+    }
+    let filled_count = data["filled"].as_array().map(|a| a.len()).unwrap_or(0);
+    let failed_count = data["failed"].as_array().map(|a| a.len()).unwrap_or(0);
+    println!("Filled {filled_count} field(s) on tab {tab_id} ({failed_count} failed).");
+    Ok(())
+}
+
+pub(crate) fn fill_json(
+    cfg: &ConnConfig,
+    tab_id: &str,
+    fields: &[(String, String)],
+    clear: bool,
+    submit: bool,
+) -> Result<Value> {
+    if fields.is_empty() {
+        bail!("fill requires at least one field");
+    }
+    let mut specs = Vec::with_capacity(fields.len());
+    for (raw_target, value) in fields {
+        let parsed = parse_target(raw_target)?;
+        specs.push(json!({
+            "raw": raw_target,
+            "target": parsed.to_json(),
+            "value": value,
+        }));
+    }
+    let specs_json = serde_json::to_string(&specs)?;
+
+    let frame_body = format!(
+        r#"
+        {FRAME_DOM_HELPERS}
+        const items = {specs_json};
+        const shouldClear = {clear};
+        const shouldSubmit = {submit};
+        const filled = [];
+        const failed = [];
+        let lastEl = null;
+
+        for (const item of items) {{
+          try {{
+            const el = resolveTarget(item.target);
+            const elWin = el.ownerDocument?.defaultView || content;
+            const tag = (el.localName || el.tagName || "").toLowerCase();
+            if (tag === "select") {{
+              const needle = String(item.value || "").trim().toLowerCase();
+              let matched = false;
+              for (const opt of Array.from(el.options || [])) {{
+                if (String(opt.value || "").toLowerCase() === needle || String(opt.textContent || "").trim().toLowerCase() === needle) {{
+                  el.value = opt.value;
+                  matched = true;
+                  break;
+                }}
+              }}
+              if (!matched) throw new Error(`Option not found: ${{item.value}}`);
+              el.dispatchEvent(new elWin.Event("input", {{ bubbles: true, composed: true }}));
+              el.dispatchEvent(new elWin.Event("change", {{ bubbles: true, composed: true }}));
+            }} else if (tag === "input" || tag === "textarea") {{
+              const newVal = shouldClear ? String(item.value || "") : (String(el.value || "") + String(item.value || ""));
+              const proto = tag === "textarea"
+                ? elWin.HTMLTextAreaElement?.prototype
+                : elWin.HTMLInputElement?.prototype;
+              const desc = proto ? Object.getOwnPropertyDescriptor(proto, "value") : null;
+              if (desc && typeof desc.set === "function") {{
+                desc.set.call(el, newVal);
+              }} else {{
+                el.value = newVal;
+              }}
+              el.dispatchEvent(new elWin.Event("input", {{ bubbles: true, composed: true }}));
+              el.dispatchEvent(new elWin.Event("change", {{ bubbles: true, composed: true }}));
+            }} else if (el.isContentEditable) {{
+              el.textContent = shouldClear ? String(item.value || "") : (String(el.textContent || "") + String(item.value || ""));
+              el.dispatchEvent(new elWin.Event("input", {{ bubbles: true, composed: true }}));
+              el.dispatchEvent(new elWin.Event("change", {{ bubbles: true, composed: true }}));
+            }} else {{
+              throw new Error(`Unsupported element <${{tag}}>`);
+            }}
+            lastEl = el;
+            filled.push(item.raw);
+          }} catch (e) {{
+            failed.push({{ target: item.raw, error: String(e?.message || e) }});
+          }}
+        }}
+
+        if (shouldSubmit && lastEl) {{
+          const elWin = lastEl.ownerDocument?.defaultView || content;
+          const keyOpts = {{ key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true }};
+          lastEl.dispatchEvent(new elWin.KeyboardEvent("keydown", keyOpts));
+          lastEl.dispatchEvent(new elWin.KeyboardEvent("keypress", keyOpts));
+          lastEl.dispatchEvent(new elWin.KeyboardEvent("keyup", keyOpts));
+        }}
+
+        sendAsyncMessage(__msgId, {{
+          ok: failed.length === 0,
+          url: content.location?.href || "",
+          filled,
+          failed,
+        }});
+        "#
+    );
+
+    run_page_frame_script(cfg, tab_id, &frame_body, 10_000)
+}
+
+const DIAG_COLLECTOR_INSTALL_JS: &str = r#"
+const w = content.wrappedJSObject || content;
+if (!w.__zenctlDiag) {
+  const MAX = 100;
+  const diag = { console: [], network: [] };
+  const push = (arr, item) => {
+    arr.push(item);
+    if (arr.length > MAX) arr.splice(0, arr.length - MAX);
+  };
+  const fmtArgs = (args) => Array.from(args).map(a => {
+    try { return typeof a === "string" ? a : JSON.stringify(a); }
+    catch (_) { return String(a); }
+  }).join(" ").slice(0, 500);
+
+  for (const lvl of ["log", "warn", "error"]) {
+    const orig = w.console && typeof w.console[lvl] === "function" ? w.console[lvl].bind(w.console) : null;
+    if (orig) {
+      w.console[lvl] = exportFunction(function() {
+        push(diag.console, { ts: Date.now(), level: lvl, text: fmtArgs(arguments) });
+        return orig.apply(w.console, arguments);
+      }, w);
+    }
+  }
+  content.addEventListener("error", (ev) => {
+    push(diag.console, {
+      ts: Date.now(),
+      level: "error",
+      text: `${ev.message || "Error"} (${ev.filename || ""}:${ev.lineno || 0})`,
+    });
+  }, true);
+  content.addEventListener("unhandledrejection", (ev) => {
+    push(diag.console, {
+      ts: Date.now(),
+      level: "error",
+      text: `UnhandledRejection: ${String(ev.reason?.message || ev.reason || "")}`,
+    });
+  });
+
+  if (typeof w.fetch === "function") {
+    const origFetch = w.fetch.bind(w);
+    w.fetch = exportFunction(function(input, init) {
+      const started = Date.now();
+      const url = typeof input === "string" ? input : String(input?.url || "");
+      const method = String(init?.method || input?.method || "GET").toUpperCase();
+      return origFetch(input, init).then(
+        (res) => {
+          push(diag.network, {
+            ts: started,
+            kind: "fetch",
+            method,
+            url: url.slice(0, 300),
+            status: res.status,
+            ok: res.ok,
+            durationMs: Date.now() - started,
+          });
+          return res;
+        },
+        (err) => {
+          push(diag.network, {
+            ts: started,
+            kind: "fetch",
+            method,
+            url: url.slice(0, 300),
+            status: 0,
+            ok: false,
+            durationMs: Date.now() - started,
+            error: String(err?.message || err).slice(0, 200),
+          });
+          throw err;
+        }
+      );
+    }, w);
+  }
+  if (w.XMLHttpRequest && w.XMLHttpRequest.prototype) {
+    const origOpen = w.XMLHttpRequest.prototype.open;
+    const origSend = w.XMLHttpRequest.prototype.send;
+    w.XMLHttpRequest.prototype.open = exportFunction(function(method, url) {
+      this.__zenctlMeta = { method: String(method || "GET").toUpperCase(), url: String(url || "") };
+      return origOpen.apply(this, arguments);
+    }, w);
+    w.XMLHttpRequest.prototype.send = exportFunction(function() {
+      const started = Date.now();
+      const meta = this.__zenctlMeta || { method: "GET", url: "" };
+      this.addEventListener("loadend", () => {
+        push(diag.network, {
+          ts: started,
+          kind: "xhr",
+          method: meta.method,
+          url: String(meta.url).slice(0, 300),
+          status: Number(this.status || 0),
+          ok: this.status >= 200 && this.status < 400,
+          durationMs: Date.now() - started,
+        });
+      }, { once: true });
+      return origSend.apply(this, arguments);
+    }, w);
+  }
+  w.__zenctlDiag = diag;
+}
+"#;
+
+pub fn console(cfg: &ConnConfig, tab_id: &str, level: &str, clear: bool, limit: usize) -> Result<()> {
+    let data = console_json(cfg, tab_id, level, clear, limit)?;
+    if cfg.json {
+        return print_json(&data);
+    }
+    let items = data["entries"].as_array().cloned().unwrap_or_default();
+    if items.is_empty() {
+        println!("No captured console messages on tab {tab_id} (collector armed for future events).");
+        return Ok(());
+    }
+    let mut lines = Vec::new();
+    for item in items {
+        let lvl = item["level"].as_str().unwrap_or("log");
+        let txt = sanitize_untrusted(item["text"].as_str().unwrap_or(""));
+        lines.push(format!("[{lvl}] {txt}"));
+    }
+    println!("{}", wrap_untrusted(&lines.join("\n")));
+    Ok(())
+}
+
+pub(crate) fn console_json(
+    cfg: &ConnConfig,
+    tab_id: &str,
+    level: &str,
+    clear: bool,
+    limit: usize,
+) -> Result<Value> {
+    let level_json = serde_json::to_string(level)?;
+    let frame_body = format!(
+        r#"
+        {DIAG_COLLECTOR_INSTALL_JS}
+        const lvlFilter = {level_json}.toLowerCase();
+        const doClear = {clear};
+        const maxItems = Math.max(1, {limit});
+        const all = (w.__zenctlDiag?.console || []).map(x => ({{ ...x }}));
+        const filtered = lvlFilter === "all" ? all : all.filter(x => x.level === lvlFilter);
+        const entries = filtered.slice(-maxItems);
+        if (doClear && w.__zenctlDiag) w.__zenctlDiag.console.length = 0;
+        sendAsyncMessage(__msgId, {{
+          ok: true,
+          url: content.location?.href || "",
+          total: filtered.length,
+          entries,
+        }});
+        "#
+    );
+    run_page_frame_script(cfg, tab_id, &frame_body, 6_000)
+}
+
+pub fn network(
+    cfg: &ConnConfig,
+    tab_id: &str,
+    failed_only: bool,
+    clear: bool,
+    limit: usize,
+) -> Result<()> {
+    let data = network_json(cfg, tab_id, failed_only, clear, limit)?;
+    if cfg.json {
+        return print_json(&data);
+    }
+    let items = data["entries"].as_array().cloned().unwrap_or_default();
+    if items.is_empty() {
+        println!("No captured network entries on tab {tab_id} (collector armed for future fetch/XHR).");
+        return Ok(());
+    }
+    let mut lines = Vec::new();
+    for item in items {
+        let kind = item["kind"].as_str().unwrap_or("res");
+        let method = item["method"].as_str().unwrap_or("GET");
+        let status = item["status"].as_u64().unwrap_or(0);
+        let dur = item["durationMs"].as_u64().unwrap_or(0);
+        let url = sanitize_untrusted(item["url"].as_str().unwrap_or(""));
+        lines.push(format!("[{kind}] {method} {status} ({dur}ms) {url}"));
+    }
+    println!("{}", wrap_untrusted(&lines.join("\n")));
+    Ok(())
+}
+
+pub(crate) fn network_json(
+    cfg: &ConnConfig,
+    tab_id: &str,
+    failed_only: bool,
+    clear: bool,
+    limit: usize,
+) -> Result<Value> {
+    let frame_body = format!(
+        r#"
+        {DIAG_COLLECTOR_INSTALL_JS}
+        const failedOnly = {failed_only};
+        const doClear = {clear};
+        const maxItems = Math.max(1, {limit});
+        const captured = (w.__zenctlDiag?.network || []).map(x => ({{ ...x }}));
+        const resEntries = (content.performance?.getEntriesByType?.("resource") || []).map(r => ({{
+          ts: 0,
+          kind: String(r.initiatorType || "resource"),
+          method: "GET",
+          url: String(r.name || "").slice(0, 300),
+          status: typeof r.responseStatus === "number" ? r.responseStatus : 200,
+          ok: typeof r.responseStatus === "number" ? (r.responseStatus >= 200 && r.responseStatus < 400) : true,
+          durationMs: Math.round(r.duration || 0),
+        }}));
+        const merged = captured.length > 0 ? captured : resEntries;
+        const filtered = failedOnly ? merged.filter(x => !x.ok || x.status === 0 || x.status >= 400) : merged;
+        const entries = filtered.slice(-maxItems);
+        if (doClear && w.__zenctlDiag) w.__zenctlDiag.network.length = 0;
+        sendAsyncMessage(__msgId, {{
+          ok: true,
+          url: content.location?.href || "",
+          total: filtered.length,
+          entries,
+        }});
+        "#
+    );
+    run_page_frame_script(cfg, tab_id, &frame_body, 6_000)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn watch(
+    cfg: &ConnConfig,
+    tab_id: &str,
+    selector: Option<&str>,
+    text: Option<&str>,
+    interval_secs: u64,
+    timeout_secs: u64,
+    once: bool,
+    notify: bool,
+) -> Result<()> {
+    let sel_json = serde_json::to_string(&selector.unwrap_or(""))?;
+    let text_json = serde_json::to_string(&text.unwrap_or(""))?;
+    let interval = std::time::Duration::from_secs(interval_secs.max(1));
+    let started = std::time::Instant::now();
+    let mut prev_state: Option<String> = None;
+
+    loop {
+        let frame_body = format!(
+            r#"
+            {FRAME_DOM_HELPERS}
+            const sel = {sel_json};
+            const needle = {text_json}.toLowerCase();
+            let value = "";
+            if (sel) {{
+              const el = deepQuerySelector(sel);
+              value = el ? String(el.innerText || el.textContent || "").trim() : "";
+            }} else {{
+              value = String(content.document.body?.innerText || "").trim();
+            }}
+            const matched = needle ? value.toLowerCase().includes(needle) : Boolean(value);
+            sendAsyncMessage(__msgId, {{
+              url: content.location?.href || "",
+              value: value.slice(0, 500),
+              matched,
+            }});
+            "#
+        );
+        let snap = run_page_frame_script(cfg, tab_id, &frame_body, 6_000)?;
+        let val = snap["value"].as_str().unwrap_or("").to_string();
+        let matched = snap["matched"].as_bool().unwrap_or(false);
+        let sig = format!("{matched}:{val}");
+
+        if prev_state.as_ref() != Some(&sig) {
+            let is_change = prev_state.is_some();
+            prev_state = Some(sig);
+            if cfg.json {
+                print_json(&json!({
+                    "changed": is_change,
+                    "elapsedSecs": started.elapsed().as_secs(),
+                    "matched": matched,
+                    "value": val,
+                    "url": snap["url"],
+                }))?;
+            } else {
+                let tag = if is_change { "CHANGED" } else { "INITIAL" };
+                let safe_val = sanitize_untrusted(&val);
+                println!("[{tag} +{}s] matched={matched} | {safe_val}", started.elapsed().as_secs());
+            }
+            if is_change && notify {
+                let _ = std::process::Command::new("notify-send")
+                    .arg("zenctl watch")
+                    .arg(val.chars().take(180).collect::<String>())
+                    .status();
+            }
+            if is_change && once {
+                break;
+            }
+        }
+
+        if timeout_secs > 0 && started.elapsed().as_secs() >= timeout_secs {
+            break;
+        }
+        std::thread::sleep(interval);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1874,5 +2346,20 @@ mod tests {
         assert_eq!(res.len(), 1);
         assert_eq!(res[0]["mime"], "text/plain");
         assert_eq!(res[0]["size"], 12);
+    }
+
+    #[test]
+    fn parses_fill_specs_from_json_and_pairs() {
+        let pairs = parse_fill_specs(
+            Some(r##"{"#email":"a@b.com","@2":"secret"}"##),
+            &["#remember=true".to_string()],
+        )
+        .unwrap();
+        assert_eq!(pairs.len(), 3);
+        assert!(pairs.contains(&("#email".to_string(), "a@b.com".to_string())));
+        assert!(pairs.contains(&("#remember".to_string(), "true".to_string())));
+
+        assert!(parse_fill_specs(None, &[]).is_err());
+        assert!(parse_fill_specs(None, &["invalid_pair".to_string()]).is_err());
     }
 }

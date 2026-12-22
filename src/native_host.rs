@@ -956,6 +956,54 @@ pub fn run_native_host(host: String, port: u16, timeout: u64) -> Result<()> {
                     }),
                 );
             }
+            "capture_tab" => {
+                let res = MarionetteClient::connect(&host, port, timeout)
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut c| {
+                        c.exec_chrome_js(
+                            &format!(
+                                "{JS_HELPERS}\n\
+                                 const win = getMainWindow();\n\
+                                 const tab = win.gBrowser?.selectedTab;\n\
+                                 if (!tab) throw new Error('No active tab');\n\
+                                 if (tab.hasAttribute('pending')) throw new Error('Active tab is unloaded');\n\
+                                 const wg = tab.linkedBrowser?.browsingContext?.currentWindowGlobal;\n\
+                                 if (!wg?.drawSnapshot) throw new Error('drawSnapshot unavailable');\n\
+                                 const bmp = await wg.drawSnapshot(null, 1.0, 'white');\n\
+                                 const canvas = win.document.createElementNS('http://www.w3.org/1999/xhtml', 'canvas');\n\
+                                 canvas.width = bmp.width;\n\
+                                 canvas.height = bmp.height;\n\
+                                 canvas.getContext('2d').drawImage(bmp, 0, 0);\n\
+                                 bmp.close();\n\
+                                 const b64 = (canvas.toDataURL('image/png').split(',')[1] || '');\n\
+                                 return {{ title: tab.label || '', base64: b64 }};"
+                            ),
+                            &[],
+                        )
+                        .map_err(|e| e.to_string())
+                    });
+                match res {
+                    Ok(v) => send_msg(
+                        &stdout,
+                        json!({
+                            "type": "capture_tab_result",
+                            "id": id,
+                            "ok": true,
+                            "title": v["title"].as_str().unwrap_or(""),
+                            "base64": v["base64"].as_str().unwrap_or(""),
+                        }),
+                    ),
+                    Err(err) => send_msg(
+                        &stdout,
+                        json!({
+                            "type": "capture_tab_result",
+                            "id": id,
+                            "ok": false,
+                            "error": err,
+                        }),
+                    ),
+                }
+            }
             "list_tabs" => {
                 let tabs = MarionetteClient::connect(&host, port, timeout)
                     .ok()

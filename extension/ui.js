@@ -33,6 +33,7 @@ const els = {
   attachmentsStrip: document.getElementById("attachments-strip"),
   fileInput: document.getElementById("file-input"),
   attachBtn: document.getElementById("attach-btn"),
+  screenshotBtn: document.getElementById("screenshot-btn"),
   promptInput: document.getElementById("prompt-input"),
   sendBtn: document.getElementById("send-btn"),
   modelBadge: document.getElementById("model-badge"),
@@ -55,7 +56,7 @@ function clearNode(node) {
 }
 
 function appendInlineMarkdown(parent, text) {
-  const regex = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*)/g;
+  const regex = /(\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)|`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*)/g;
   let lastIndex = 0;
   let match;
   while ((match = regex.exec(text)) !== null) {
@@ -63,7 +64,19 @@ function appendInlineMarkdown(parent, text) {
       parent.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
     }
     const token = match[0];
-    if (token.startsWith("`") && token.endsWith("`")) {
+    if (token.startsWith("[")) {
+      const mLink = token.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/);
+      if (mLink && /^https?:\/\//i.test(mLink[2])) {
+        const a = document.createElement("a");
+        a.href = mLink[2];
+        a.textContent = mLink[1];
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        parent.appendChild(a);
+      } else {
+        parent.appendChild(document.createTextNode(token));
+      }
+    } else if (token.startsWith("`") && token.endsWith("`")) {
       const code = document.createElement("code");
       code.textContent = token.slice(1, -1);
       parent.appendChild(code);
@@ -81,6 +94,26 @@ function appendInlineMarkdown(parent, text) {
   if (lastIndex < text.length) {
     parent.appendChild(document.createTextNode(text.slice(lastIndex)));
   }
+}
+
+function copyTextWithFeedback(text, btn) {
+  const prev = btn.textContent;
+  navigator.clipboard.writeText(text).then(() => {
+    btn.textContent = "Copié ✓";
+    setTimeout(() => {
+      btn.textContent = prev;
+    }, 1400);
+  }).catch(() => {});
+}
+
+function splitTableRow(line) {
+  const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  return trimmed.split("|").map((c) => c.trim());
+}
+
+function isTableSeparator(line) {
+  const cells = splitTableRow(line);
+  return cells.length > 0 && cells.every((c) => /^:?-{3,}:?$/.test(c));
 }
 
 function renderMarkdownInto(container, markdown) {
@@ -101,16 +134,68 @@ function renderMarkdownInto(container, markdown) {
         i++;
       }
       i++;
+      const codeText = buf.join("\n");
+      const wrap = document.createElement("div");
+      wrap.className = "code-block";
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "code-copy-btn";
+      copyBtn.textContent = "Copier";
+      copyBtn.addEventListener("click", () => copyTextWithFeedback(codeText, copyBtn));
       const pre = document.createElement("pre");
       const code = document.createElement("code");
-      code.textContent = buf.join("\n");
+      code.textContent = codeText;
       pre.appendChild(code);
-      container.appendChild(pre);
+      wrap.appendChild(copyBtn);
+      wrap.appendChild(pre);
+      container.appendChild(wrap);
       continue;
     }
 
     if (!line.trim()) {
       i++;
+      continue;
+    }
+
+    if (
+      line.includes("|") &&
+      i + 1 < lines.length &&
+      lines[i + 1].includes("|") &&
+      isTableSeparator(lines[i + 1])
+    ) {
+      const headers = splitTableRow(line);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+        rows.push(splitTableRow(lines[i]));
+        i++;
+      }
+      const wrap = document.createElement("div");
+      wrap.className = "md-table-wrap";
+      const table = document.createElement("table");
+      table.className = "md-table";
+      const thead = document.createElement("thead");
+      const headTr = document.createElement("tr");
+      for (const h of headers) {
+        const th = document.createElement("th");
+        appendInlineMarkdown(th, h);
+        headTr.appendChild(th);
+      }
+      thead.appendChild(headTr);
+      table.appendChild(thead);
+      const tbody = document.createElement("tbody");
+      for (const row of rows) {
+        const tr = document.createElement("tr");
+        for (let c = 0; c < headers.length; c++) {
+          const td = document.createElement("td");
+          appendInlineMarkdown(td, row[c] || "");
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      container.appendChild(wrap);
       continue;
     }
 
@@ -524,6 +609,24 @@ function renderMessages(state) {
         ctx.textContent = `Contexte : ${msg.context.title || msg.context.url}`;
         wrap.appendChild(ctx);
       }
+
+      if (!state.isRunning && msg.text) {
+        const uActions = document.createElement("div");
+        uActions.className = "msg-user-actions";
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "meta-action-btn";
+        editBtn.textContent = "Éditer";
+        editBtn.title = "Modifier et renvoyer ce prompt";
+        editBtn.addEventListener("click", () => {
+          els.promptInput.value = msg.text;
+          autoResizeInput();
+          focusPrompt(true);
+        });
+        uActions.appendChild(editBtn);
+        wrap.appendChild(uActions);
+      }
+
       els.messages.appendChild(wrap);
       continue;
     }
@@ -628,6 +731,28 @@ function renderMessages(state) {
       const metaSpan = document.createElement("span");
       metaSpan.textContent = parts.join(" · ");
       meta.appendChild(metaSpan);
+
+      if (msg.text) {
+        const copyMsgBtn = document.createElement("button");
+        copyMsgBtn.type = "button";
+        copyMsgBtn.className = "meta-action-btn";
+        copyMsgBtn.textContent = "Copier";
+        copyMsgBtn.title = "Copier la réponse en Markdown";
+        copyMsgBtn.addEventListener("click", () => copyTextWithFeedback(msg.text, copyMsgBtn));
+        meta.appendChild(copyMsgBtn);
+      }
+
+      if (!state.isRunning) {
+        const retryBtn = document.createElement("button");
+        retryBtn.type = "button";
+        retryBtn.className = "meta-action-btn";
+        retryBtn.textContent = "↻ Relancer";
+        retryBtn.title = "Relancer avec le modèle actuel";
+        retryBtn.addEventListener("click", () => {
+          browser.runtime.sendMessage({ type: "retry_from", index: idx });
+        });
+        meta.appendChild(retryBtn);
+      }
 
       const isLastMsg = idx === state.messages.length - 1;
       const hadTools = Array.isArray(msg.tools) && msg.tools.length > 0;
@@ -1092,6 +1217,36 @@ if (els.attachBtn && els.fileInput) {
     if (els.fileInput.files && els.fileInput.files.length > 0) {
       addFiles(els.fileInput.files);
       els.fileInput.value = "";
+    }
+  });
+}
+
+if (els.screenshotBtn) {
+  els.screenshotBtn.addEventListener("click", async () => {
+    els.screenshotBtn.disabled = true;
+    try {
+      const res = await browser.runtime.sendMessage({ type: "capture_active_tab" });
+      if (res && res.ok && res.base64) {
+        if (pendingAttachments.length < 10) {
+          const byteLen = Math.floor((res.base64.length * 3) / 4);
+          pendingAttachments.push({
+            id: `att-${Date.now()}-${Math.random()}`,
+            name: "capture-onglet.png",
+            mime: "image/png",
+            size: byteLen,
+            dataBase64: res.base64,
+          });
+          renderAttachments();
+        }
+      } else {
+        els.banner.textContent = (res && res.error) || "Impossible de capturer l'onglet actif.";
+        els.banner.classList.remove("hidden");
+      }
+    } catch (err) {
+      els.banner.textContent = String((err && err.message) || err);
+      els.banner.classList.remove("hidden");
+    } finally {
+      els.screenshotBtn.disabled = false;
     }
   });
 }

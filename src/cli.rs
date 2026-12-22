@@ -237,6 +237,12 @@ pub enum Command {
         /// Maximum number of characters to return
         #[arg(long, default_value_t = 12000)]
         max_chars: usize,
+        /// Return only the heading outline (h1/h2/h3) with section sizes
+        #[arg(long)]
+        outline: bool,
+        /// Extract a single section by 1-based outline index or heading substring
+        #[arg(long)]
+        section: Option<String>,
     },
 
     /// Search text content across all currently loaded tabs
@@ -475,6 +481,43 @@ pub enum Command {
         /// Expose the privileged `zen_eval` tool (disabled by default for security)
         #[arg(long)]
         allow_eval: bool,
+    },
+
+    /// Watch a loaded HTTP(S) tab for changes to a selector or text
+    Watch {
+        /// Tab ID (from `zenctl tabs`)
+        tab_id: String,
+        /// Optional CSS selector to monitor (defaults to body text)
+        #[arg(long)]
+        selector: Option<String>,
+        /// Optional case-insensitive text substring to match
+        #[arg(long)]
+        text: Option<String>,
+        /// Polling interval in seconds
+        #[arg(long, default_value_t = 5)]
+        interval: u64,
+        /// Maximum watch duration in seconds (0 = unlimited)
+        #[arg(long, default_value_t = 0)]
+        timeout: u64,
+        /// Exit after the first detected change
+        #[arg(long)]
+        once: bool,
+        /// Send a desktop notification on change (best-effort via notify-send)
+        #[arg(long)]
+        notify: bool,
+    },
+
+    /// Inspect or clear the local AI action audit log (~/.local/share/zenctl/audit.jsonl)
+    Logs {
+        /// Maximum number of recent entries to display
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// Filter entries by tool name substring
+        #[arg(long)]
+        tool: Option<String>,
+        /// Clear the audit log file
+        #[arg(long)]
+        clear: bool,
     },
 
     /// Update zenctl binary in-place from the latest GitHub Release
@@ -742,7 +785,7 @@ pub enum PageCommand {
         enter: bool,
     },
 
-    /// Wait until text or a CSS selector appears in the page DOM
+    /// Wait until text, a CSS selector, or URL condition matches in the page DOM
     Wait {
         /// Tab ID (from `zenctl tabs`)
         tab_id: String,
@@ -752,9 +795,63 @@ pub enum PageCommand {
         /// CSS selector to wait for (traverses Shadow DOM)
         #[arg(long)]
         selector: Option<String>,
+        /// Wait for the selector/text to disappear instead of appear
+        #[arg(long)]
+        hidden: bool,
+        /// Case-insensitive substring expected in the tab URL
+        #[arg(long)]
+        url_contains: Option<String>,
         /// Maximum seconds to wait
         #[arg(long, default_value_t = 10)]
         timeout: u64,
+    },
+
+    /// Fill multiple form fields in a single batch call
+    Fill {
+        /// Tab ID (from `zenctl tabs`)
+        tab_id: String,
+        /// JSON object (`{"#email":"a@b.com"}`) or array (`[{"target":"#email","value":"a@b.com"}]`)
+        #[arg(long = "fields")]
+        fields_json: Option<String>,
+        /// Individual `TARGET=VALUE` pair (can be repeated)
+        #[arg(long = "field")]
+        field: Vec<String>,
+        /// Keep existing values instead of clearing before typing
+        #[arg(long)]
+        append: bool,
+        /// Press Enter on the last filled field
+        #[arg(long)]
+        submit: bool,
+    },
+
+    /// Capture and inspect JS console messages (errors, warnings, logs) on a tab
+    Console {
+        /// Tab ID (from `zenctl tabs`)
+        tab_id: String,
+        /// Level filter (all|error|warn|log)
+        #[arg(long, default_value = "all", value_parser = ["all", "error", "warn", "log"])]
+        level: String,
+        /// Clear captured console entries after reading
+        #[arg(long)]
+        clear: bool,
+        /// Maximum entries to return
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+
+    /// Capture and inspect XHR/fetch/resource network activity on a tab
+    Network {
+        /// Tab ID (from `zenctl tabs`)
+        tab_id: String,
+        /// Only return failed requests (status >= 400 or network error)
+        #[arg(long)]
+        failed_only: bool,
+        /// Clear captured network entries after reading
+        #[arg(long)]
+        clear: bool,
+        /// Maximum entries to return
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
     },
 
     /// Scroll the page (up|down|top|bottom) or scroll an element into view
@@ -992,7 +1089,8 @@ mod tests {
                     ref tab_id,
                     text: Some(ref t),
                     selector: None,
-                    timeout: 15
+                    timeout: 15,
+                    ..
                 }
             } if tab_id == "tab-1" && t == "Saved"
         ));

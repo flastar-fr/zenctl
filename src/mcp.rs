@@ -50,12 +50,14 @@ fn mcp_tools(allow_eval: bool) -> Value {
         },
         {
             "name": "zen_read_tab",
-            "description": "Read text content from a loaded tab by ID.",
+            "description": "Read text content, heading outline (--outline), or a specific section from a loaded tab by ID.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "tabId": { "type": "string" },
-                    "maxChars": { "type": "integer", "default": 12000 }
+                    "maxChars": { "type": "integer", "default": 12000 },
+                    "outline": { "type": "boolean", "default": false },
+                    "section": { "type": "string" }
                 },
                 "required": ["tabId"]
             }
@@ -326,14 +328,58 @@ fn mcp_tools(allow_eval: bool) -> Value {
         },
         {
             "name": "zen_page_wait",
-            "description": "Wait until text or a CSS selector appears in the page DOM.",
+            "description": "Wait until text, a CSS selector, or URL condition matches (or disappears with hidden=true) in the page DOM.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "tabId": { "type": "string" },
                     "text": { "type": "string" },
                     "selector": { "type": "string" },
+                    "hidden": { "type": "boolean", "default": false },
+                    "urlContains": { "type": "string" },
                     "timeout": { "type": "integer", "default": 10 }
+                },
+                "required": ["tabId"]
+            }
+        },
+        {
+            "name": "zen_page_fill",
+            "description": "Fill multiple form fields (inputs, textareas, selects, contenteditable) in a single batch call.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tabId": { "type": "string" },
+                    "fields": { "description": "Object mapping target->value or array of {target, value}" },
+                    "clear": { "type": "boolean", "default": true },
+                    "submit": { "type": "boolean", "default": false }
+                },
+                "required": ["tabId", "fields"]
+            }
+        },
+        {
+            "name": "zen_page_console",
+            "description": "Capture and inspect JS console messages (errors, warnings, logs) on a loaded HTTP(S) tab.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tabId": { "type": "string" },
+                    "level": { "type": "string", "enum": ["all", "error", "warn", "log"], "default": "all" },
+                    "clear": { "type": "boolean", "default": false },
+                    "limit": { "type": "integer", "default": 50 }
+                },
+                "required": ["tabId"]
+            }
+        },
+        {
+            "name": "zen_page_network",
+            "description": "Capture and inspect XHR/fetch/resource network activity (including failed requests) on a loaded HTTP(S) tab.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tabId": { "type": "string" },
+                    "failedOnly": { "type": "boolean", "default": false },
+                    "clear": { "type": "boolean", "default": false },
+                    "limit": { "type": "integer", "default": 50 }
                 },
                 "required": ["tabId"]
             }
@@ -671,31 +717,10 @@ fn call_tool(cfg: &ConnConfig, name: &str, args: &Value, allow_eval: bool) -> an
         )?),
         "zen_read_tab" => {
             let tab_id = args.get("tabId").and_then(Value::as_str).unwrap_or("");
-            let max_chars = args.get("maxChars").and_then(Value::as_u64).unwrap_or(12000);
-            Ok(cfg.run_js(
-                r#"
-                const [tabId, maxChars] = arguments;
-                const found = findTabById(tabId);
-                if (!found) throw new Error(`Tab not found: ${tabId}`);
-                const { win, tab } = found;
-                if (tab.hasAttribute("pending")) throw new Error(`Tab ${tabId} is unloaded.`);
-                const tabUrl = tab.linkedBrowser?.currentURI?.spec || "";
-                if (!/^https?:\/\//i.test(tabUrl)) {
-                  throw new Error(`Refusing to read privileged or non-HTTP(S) tab URL: ${tabUrl || "(empty)"}`);
-                }
-                const mm = tab.linkedBrowser?.messageManager;
-                if (!mm) throw new Error("No messageManager.");
-                const msgId = "zenctl-mcp-read-" + Date.now() + "-" + Math.random();
-                return await new Promise((resolve, reject) => {
-                  const timer = win.setTimeout(() => { mm.removeMessageListener(msgId, onMsg); reject(new Error("Read timed out")); }, 5000);
-                  function onMsg(msg) { win.clearTimeout(timer); mm.removeMessageListener(msgId, onMsg); resolve(msg.data); }
-                  mm.addMessageListener(msgId, onMsg);
-                  const script = `const raw=(content.document.body?.innerText||content.document.documentElement?.textContent||"").trim();const m=${Number(maxChars)||12000};sendAsyncMessage(${JSON.stringify(msgId)},{title:content.document.title||"",url:content.location?.href||"",length:raw.length,truncated:raw.length>m,text:raw.slice(0,m)});`;
-                  mm.loadFrameScript("data:application/javascript;charset=utf-8," + encodeURIComponent(script), false);
-                });
-                "#,
-                &[json!(tab_id), json!(max_chars)],
-            )?)
+            let max_chars = args.get("maxChars").and_then(Value::as_u64).unwrap_or(12000) as usize;
+            let outline = args.get("outline").and_then(Value::as_bool).unwrap_or(false);
+            let section = args.get("section").and_then(Value::as_str);
+            crate::commands::tabs::read_json(cfg, tab_id, max_chars, outline, section)
         }
         "zen_search_content" => {
             let query = args.get("query").and_then(Value::as_str).unwrap_or("");
@@ -1232,8 +1257,33 @@ fn call_tool(cfg: &ConnConfig, name: &str, args: &Value, allow_eval: bool) -> an
             let tab_id = args.get("tabId").and_then(Value::as_str).unwrap_or("");
             let text = args.get("text").and_then(Value::as_str);
             let selector = args.get("selector").and_then(Value::as_str);
+            let hidden = args.get("hidden").and_then(Value::as_bool).unwrap_or(false);
+            let url_contains = args.get("urlContains").and_then(Value::as_str);
             let timeout = args.get("timeout").and_then(Value::as_u64).unwrap_or(10);
-            page::wait_json(cfg, tab_id, text, selector, timeout)
+            page::wait_json(cfg, tab_id, text, selector, hidden, url_contains, timeout)
+        }
+        "zen_page_fill" => {
+            let tab_id = args.get("tabId").and_then(Value::as_str).unwrap_or("");
+            let fields_val = args.get("fields").cloned().unwrap_or(Value::Null);
+            let fields_str = serde_json::to_string(&fields_val)?;
+            let pairs = page::parse_fill_specs(Some(&fields_str), &[])?;
+            let clear = args.get("clear").and_then(Value::as_bool).unwrap_or(true);
+            let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
+            page::fill_json(cfg, tab_id, &pairs, clear, submit)
+        }
+        "zen_page_console" => {
+            let tab_id = args.get("tabId").and_then(Value::as_str).unwrap_or("");
+            let level = args.get("level").and_then(Value::as_str).unwrap_or("all");
+            let clear = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
+            page::console_json(cfg, tab_id, level, clear, limit)
+        }
+        "zen_page_network" => {
+            let tab_id = args.get("tabId").and_then(Value::as_str).unwrap_or("");
+            let failed_only = args.get("failedOnly").and_then(Value::as_bool).unwrap_or(false);
+            let clear = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
+            page::network_json(cfg, tab_id, failed_only, clear, limit)
         }
         "zen_page_scroll" => {
             let tab_id = args.get("tabId").and_then(Value::as_str).unwrap_or("");
@@ -1373,21 +1423,50 @@ pub fn handle_mcp_request(cfg: &ConnConfig, req: &Value, allow_eval: bool) -> Op
         "tools/call" => {
             let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let tool_args = params.get("arguments").cloned().unwrap_or(json!({}));
+            let started = std::time::Instant::now();
+            let target_hint = tool_args
+                .get("tabId")
+                .or_else(|| tool_args.get("workspace"))
+                .or_else(|| tool_args.get("url"))
+                .or_else(|| tool_args.get("folder"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
             match call_tool(cfg, tool_name, &tool_args, allow_eval) {
-                Ok(val) => Ok(json!({
-                    "content": [{
-                        "type": "text",
-                        "text": serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string()),
-                    }],
-                    "isError": false,
-                })),
-                Err(err) => Ok(json!({
-                    "content": [{
-                        "type": "text",
-                        "text": format!("Error: {err:#}"),
-                    }],
-                    "isError": true,
-                })),
+                Ok(val) => {
+                    crate::audit::record(
+                        "mcp",
+                        tool_name,
+                        target_hint.as_deref(),
+                        true,
+                        started.elapsed().as_millis() as u64,
+                        None,
+                    );
+                    Ok(json!({
+                        "content": [{
+                            "type": "text",
+                            "text": serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string()),
+                        }],
+                        "isError": false,
+                    }))
+                }
+                Err(err) => {
+                    let msg = format!("{err:#}");
+                    crate::audit::record(
+                        "mcp",
+                        tool_name,
+                        target_hint.as_deref(),
+                        false,
+                        started.elapsed().as_millis() as u64,
+                        Some(&msg),
+                    );
+                    Ok(json!({
+                        "content": [{
+                            "type": "text",
+                            "text": format!("Error: {msg}"),
+                        }],
+                        "isError": true,
+                    }))
+                }
             }
         }
         _ => Err((-32601, format!("Method not found: {method}"))),
@@ -1468,7 +1547,7 @@ mod tests {
         )
         .unwrap();
         let tools = list_resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 40);
+        assert_eq!(tools.len(), 43);
         assert!(tools.iter().any(|t| t["name"] == "zen_read_tab"));
         assert!(tools.iter().any(|t| t["name"] == "zen_snapshot"));
         assert!(tools.iter().any(|t| t["name"] == "zen_page_inspect"));
@@ -1502,7 +1581,7 @@ mod tests {
         )
         .unwrap();
         let tools = list_enabled["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 41);
+        assert_eq!(tools.len(), 44);
         assert!(tools.iter().any(|t| t["name"] == "zen_eval"));
     }
 

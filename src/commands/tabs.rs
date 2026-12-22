@@ -421,10 +421,68 @@ pub fn unload(cfg: &ConnConfig, tab_ids: &[String]) -> Result<()> {
     tab_action(cfg, tab_ids, "win.gBrowser.discardBrowser(tab);", "Unloaded")
 }
 
-pub fn read(cfg: &ConnConfig, tab_id: &str, max_chars: usize) -> Result<()> {
+pub fn read(
+    cfg: &ConnConfig,
+    tab_id: &str,
+    max_chars: usize,
+    outline: bool,
+    section: Option<&str>,
+) -> Result<()> {
+    let data = read_json(cfg, tab_id, max_chars, outline, section)?;
+
+    if cfg.json {
+        return print_json(&data);
+    }
+
+    let title = data.get("title").and_then(Value::as_str).unwrap_or("");
+    let url = data.get("url").and_then(Value::as_str).unwrap_or("");
+
+    if outline {
+        let items = data["outline"].as_array().cloned().unwrap_or_default();
+        let mut lines = vec![format!("# {title} <{url}>")];
+        if items.is_empty() {
+            lines.push("(no h1/h2/h3 headings found)".to_string());
+        } else {
+            for item in items {
+                let idx = item["index"].as_u64().unwrap_or(0);
+                let lvl = item["level"].as_u64().unwrap_or(1);
+                let htxt = item["text"].as_str().unwrap_or("");
+                let chars = item["chars"].as_u64().unwrap_or(0);
+                let indent = "  ".repeat((lvl as usize).saturating_sub(1));
+                lines.push(format!("{indent}[{idx}] h{lvl}: {htxt} (~{chars} chars)"));
+            }
+        }
+        println!("{}", crate::commands::page::wrap_untrusted(&lines.join("\n")));
+        return Ok(());
+    }
+
+    let text = data.get("text").and_then(Value::as_str).unwrap_or("");
+    let truncated = data.get("truncated").and_then(Value::as_bool).unwrap_or(false);
+    let sec_title = data.get("sectionTitle").and_then(Value::as_str);
+    let mut out = if let Some(st) = sec_title {
+        format!("# {title} <{url}>\n## {st}\n{text}")
+    } else {
+        format!("# {title} <{url}>\n{text}")
+    };
+    if truncated {
+        let len = data.get("length").and_then(Value::as_u64).unwrap_or(0);
+        out.push_str(&format!("\n\n[truncated; total {len} chars]"));
+    }
+    println!("{}", crate::commands::page::wrap_untrusted(&out));
+    Ok(())
+}
+
+pub(crate) fn read_json(
+    cfg: &ConnConfig,
+    tab_id: &str,
+    max_chars: usize,
+    outline: bool,
+    section: Option<&str>,
+) -> Result<Value> {
+    let sec_str = section.unwrap_or("").trim().to_string();
     let data = cfg.run_js(
         r#"
-        const [tabId, maxChars] = arguments;
+        const [tabId, maxChars, outlineMode, sectionQuery] = arguments;
         const found = findTabById(tabId);
         if (!found) throw new Error(`Tab not found: ${tabId}`);
         const { win, tab } = found;
@@ -450,16 +508,94 @@ pub fn read(cfg: &ConnConfig, tab_id: &str, max_chars: usize) -> Result<()> {
           }
           mm.addMessageListener(msgId, onMsg);
           const script = `
-            const raw = (content.document.body?.innerText || content.document.documentElement?.textContent || "").trim();
+            const doc = content.document;
+            const title = doc.title || "";
+            const url = content.location?.href || "";
             const max = ${Number(maxChars) || 12000};
-            const truncated = raw.length > max;
-            sendAsyncMessage(${JSON.stringify(msgId)}, {
-              title: content.document.title || "",
-              url: content.location?.href || "",
-              length: raw.length,
-              truncated,
-              text: truncated ? raw.slice(0, max) : raw,
-            });
+            const wantOutline = ${outlineMode ? "true" : "false"};
+            const secQ = ${JSON.stringify(sec_str)};
+
+            if (wantOutline || secQ) {
+              const headings = Array.from(doc.querySelectorAll("h1, h2, h3"))
+                .map((h, i) => ({
+                  el: h,
+                  index: i + 1,
+                  level: Number((h.tagName || "H1").slice(1)) || 1,
+                  text: String(h.innerText || h.textContent || "").replace(/\\s+/g, " ").trim(),
+                }))
+                .filter(h => h.text.length > 0);
+
+              function sectionText(idx) {
+                const startH = headings[idx];
+                let endH = null;
+                for (let j = idx + 1; j < headings.length; j++) {
+                  if (headings[j].level <= startH.level) {
+                    endH = headings[j].el;
+                    break;
+                  }
+                }
+                const range = doc.createRange();
+                range.setStartAfter(startH.el);
+                if (endH) {
+                  range.setEndBefore(endH);
+                } else if (doc.body) {
+                  range.setEndAfter(doc.body.lastChild || doc.body);
+                }
+                return String(range.toString() || "").trim();
+              }
+
+              if (wantOutline) {
+                const outline = headings.map((h, i) => ({
+                  index: h.index,
+                  level: h.level,
+                  text: h.text.slice(0, 140),
+                  chars: sectionText(i).length,
+                }));
+                sendAsyncMessage(${JSON.stringify(msgId)}, { title, url, outline });
+              } else {
+                let targetIdx = -1;
+                if (/^\\d+$/.test(secQ)) {
+                  const n = Number(secQ);
+                  targetIdx = headings.findIndex(h => h.index === n);
+                }
+                if (targetIdx < 0) {
+                  const q = secQ.toLowerCase();
+                  targetIdx = headings.findIndex(h => h.text.toLowerCase().includes(q));
+                }
+                if (targetIdx < 0) {
+                  sendAsyncMessage(${JSON.stringify(msgId)}, {
+                    title,
+                    url,
+                    sectionNotFound: secQ,
+                    length: 0,
+                    truncated: false,
+                    text: "",
+                  });
+                } else {
+                  const raw = sectionText(targetIdx);
+                  const truncated = raw.length > max;
+                  sendAsyncMessage(${JSON.stringify(msgId)}, {
+                    title,
+                    url,
+                    sectionIndex: headings[targetIdx].index,
+                    sectionTitle: headings[targetIdx].text,
+                    length: raw.length,
+                    truncated,
+                    text: truncated ? raw.slice(0, max) : raw,
+                  });
+                }
+              }
+            } else {
+              const raw = (doc.body?.innerText || doc.documentElement?.textContent || "").trim();
+              const truncated = raw.length > max;
+              sendAsyncMessage(${JSON.stringify(msgId)}, {
+                title,
+                url,
+                length: raw.length,
+                truncated,
+                text: truncated ? raw.slice(0, max) : raw,
+              });
+            }
           `;
           mm.loadFrameScript("data:application/javascript;charset=utf-8," + encodeURIComponent(script), false);
         });
@@ -468,24 +604,12 @@ pub fn read(cfg: &ConnConfig, tab_id: &str, max_chars: usize) -> Result<()> {
           ...result,
         };
         "#,
-        &[json!(tab_id), json!(max_chars)],
+        &[json!(tab_id), json!(max_chars), json!(outline), json!(sec_str)],
     )?;
-
-    if cfg.json {
-        return print_json(&data);
+    if let Some(missing) = data.get("sectionNotFound").and_then(Value::as_str) {
+        anyhow::bail!("Section '{missing}' not found in tab {tab_id}. Run with --outline first.");
     }
-
-    let title = data.get("title").and_then(Value::as_str).unwrap_or("");
-    let url = data.get("url").and_then(Value::as_str).unwrap_or("");
-    let text = data.get("text").and_then(Value::as_str).unwrap_or("");
-    let truncated = data.get("truncated").and_then(Value::as_bool).unwrap_or(false);
-    let mut out = format!("# {title} <{url}>\n{text}");
-    if truncated {
-        let len = data.get("length").and_then(Value::as_u64).unwrap_or(0);
-        out.push_str(&format!("\n\n[truncated; total {len} chars]"));
-    }
-    println!("{}", crate::commands::page::wrap_untrusted(&out));
-    Ok(())
+    Ok(data)
 }
 
 pub fn search_content(
