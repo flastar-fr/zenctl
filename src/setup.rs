@@ -1,4 +1,4 @@
-use crate::marionette::{is_reachable, MarionetteClient};
+use crate::marionette::{is_reachable, MarionetteClient, MarionetteError};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
 use serde_json::json;
@@ -197,11 +197,14 @@ pub fn launch_zen_with_mode(
     wait_secs: Option<u64>,
 ) -> Result<String> {
     let mut cmd = build_launch_command(bin_override, marionette)?;
+    cmd.env_remove("MOZ_LAUNCHED_CHILD")
+        .env_remove("MOZ_APP_SILENT_START");
     if marionette {
         cmd.env("MOZ_REMOTE_ALLOW_SYSTEM_ACCESS", "1")
             .arg("--marionette");
     } else {
-        cmd.env_remove("MOZ_REMOTE_ALLOW_SYSTEM_ACCESS");
+        cmd.env_remove("MOZ_REMOTE_ALLOW_SYSTEM_ACCESS")
+            .env_remove("MOZ_MARIONETTE");
     }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -349,12 +352,17 @@ pub fn restart_zen(
     if is_reachable(host, port, 300) {
         if let Ok(mut client) = MarionetteClient::connect(host, port, 5) {
             // Ignore IO/EOF errors because Zen closes the Marionette socket during shutdown.
-            let _ = client.exec_chrome_js(
+            // If Marionette rejects system access (Remote error), fall through to OS shutdown.
+            match client.exec_chrome_js(
                 "Services.startup.quit(Services.startup.eAttemptQuit); return true;",
                 &[],
-            );
-            was_running = true;
-            shutdown_method = "marionette".to_string();
+            ) {
+                Ok(_) | Err(MarionetteError::Io(_)) => {
+                    was_running = true;
+                    shutdown_method = "marionette".to_string();
+                }
+                Err(_) => {}
+            }
         }
     }
 
