@@ -16,6 +16,7 @@ const els = {
   auditBtn: document.getElementById("audit-btn"),
   auditDrawer: document.getElementById("audit-drawer"),
   newChatBtn: document.getElementById("new-chat-btn"),
+  marionetteToggleBtn: document.getElementById("marionette-toggle-btn"),
   settingsBtn: document.getElementById("settings-btn"),
   controlsBar: document.getElementById("controls-bar"),
   modelFamilySelect: document.getElementById("model-family-select"),
@@ -480,20 +481,39 @@ function renderHeader(state) {
     els.statusMeta.textContent = "Connecté";
   }
   els.statusMeta.title = els.statusMeta.textContent;
+
+  if (els.marionetteToggleBtn) {
+    els.marionetteToggleBtn.disabled = !state.hostConnected || Boolean(state.restarting);
+    if (state.hostConnected && !state.marionetteReachable) {
+      els.marionetteToggleBtn.classList.add("active");
+      els.marionetteToggleBtn.title = "Relancer Zen avec Marionette (réactiver zenctl)";
+    } else {
+      els.marionetteToggleBtn.classList.remove("active");
+      els.marionetteToggleBtn.title = "Relancer Zen sans Marionette (mode navigation normale)";
+    }
+  }
 }
 
 function renderBanner(state) {
   let text = "";
   let isError = false;
-  if (!state.hostConnected && state.hostError) {
+  let actionLabel = null;
+  let actionHandler = null;
+
+  if (state.restarting) {
+    text = "Redémarrage de Zen en cours…";
+  } else if (!state.hostConnected && state.hostError) {
     text = `Host natif indisponible : ${state.hostError}. Lance « zenctl init » dans un terminal.`;
     isError = true;
   } else if (state.agyAvailable === false) {
     text = "Binaire « agy » introuvable dans le PATH.";
     isError = true;
   } else if (state.hostConnected && !state.marionetteReachable) {
-    text = "Zen n'expose pas Marionette sur 127.0.0.1:2828. Relance Zen après « zenctl init ».";
-    isError = true;
+    text = "Mode normal actif (sans Marionette).";
+    actionLabel = "Relancer avec Marionette";
+    actionHandler = () => {
+      browser.runtime.sendMessage({ type: "restart_zen", marionette: true });
+    };
   } else if (state.hostError) {
     text = state.hostError;
     isError = true;
@@ -502,8 +522,24 @@ function renderBanner(state) {
     isError = false;
   }
 
+  clearNode(els.banner);
   if (text) {
-    els.banner.textContent = text;
+    if (actionLabel && actionHandler) {
+      const row = document.createElement("div");
+      row.className = "banner-row";
+      const span = document.createElement("span");
+      span.textContent = text;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "banner-action-btn";
+      btn.textContent = actionLabel;
+      btn.addEventListener("click", actionHandler);
+      row.appendChild(span);
+      row.appendChild(btn);
+      els.banner.appendChild(row);
+    } else {
+      els.banner.textContent = text;
+    }
     els.banner.classList.remove("hidden");
     els.banner.classList.toggle("error", isError);
   } else {
@@ -1472,6 +1508,16 @@ els.settingsBtn.addEventListener("click", () => {
   const hidden = els.controlsBar.classList.toggle("hidden");
   els.settingsBtn.classList.toggle("active", !hidden);
 });
+
+if (els.marionetteToggleBtn) {
+  els.marionetteToggleBtn.addEventListener("click", () => {
+    if (!currentState || !currentState.hostConnected || currentState.restarting) return;
+    browser.runtime.sendMessage({
+      type: "restart_zen",
+      marionette: !currentState.marionetteReachable,
+    });
+  });
+}
 
 els.modelFamilySelect.addEventListener("change", () => {
   const nextGroup = groupedModels.find((g) => g.key === els.modelFamilySelect.value);

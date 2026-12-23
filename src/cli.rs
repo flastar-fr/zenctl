@@ -48,14 +48,33 @@ pub enum Command {
         launch: bool,
     },
 
-    /// Launch Zen Browser detached with Marionette and MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1
+    /// Launch Zen Browser detached (with Marionette by default, or clean mode with --no-marionette)
     Launch {
+        /// Launch Zen Browser without --marionette (clean browsing mode, navigator.webdriver = false)
+        #[arg(long)]
+        no_marionette: bool,
         /// Explicit path to Zen Browser executable
         #[arg(long)]
         bin: Option<String>,
         /// Wait up to N seconds for Marionette TCP port to become reachable
         #[arg(long)]
         wait: Option<u64>,
+    },
+
+    /// Cleanly restart Zen Browser with or without Marionette enabled
+    Restart {
+        /// Restart Zen Browser without --marionette (clean browsing mode, navigator.webdriver = false)
+        #[arg(long, conflicts_with = "marionette")]
+        no_marionette: bool,
+        /// Restart Zen Browser with --marionette enabled (default unless --no-marionette is passed)
+        #[arg(long, conflicts_with = "no_marionette")]
+        marionette: bool,
+        /// Explicit path to Zen Browser executable
+        #[arg(long)]
+        bin: Option<String>,
+        /// Wait up to N seconds for Zen to exit and (when Marionette is enabled) become reachable again
+        #[arg(long, default_value_t = 15)]
+        wait: u64,
     },
 
     /// Print embedded documentation designed for AI agents and automation
@@ -1319,5 +1338,25 @@ mod tests {
                 command: SessionCommand::Switch { ref name, keep_current: true }
             } if name == "music"
         ));
+
+        let launch_clean = Cli::try_parse_from(["zenctl", "launch", "--no-marionette"]).unwrap();
+        assert!(matches!(
+            launch_clean.command,
+            Command::Launch { no_marionette: true, bin: None, wait: None }
+        ));
+
+        let restart_clean = Cli::try_parse_from(["zenctl", "restart", "--no-marionette", "--wait", "10"]).unwrap();
+        assert!(matches!(
+            restart_clean.command,
+            Command::Restart { no_marionette: true, marionette: false, bin: None, wait: 10 }
+        ));
+
+        let restart_mar = Cli::try_parse_from(["zenctl", "restart", "--marionette"]).unwrap();
+        assert!(matches!(
+            restart_mar.command,
+            Command::Restart { no_marionette: false, marionette: true, bin: None, wait: 15 }
+        ));
+
+        assert!(Cli::try_parse_from(["zenctl", "restart", "--marionette", "--no-marionette"]).is_err());
     }
 }

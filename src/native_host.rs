@@ -885,6 +885,70 @@ pub fn run_native_host(host: String, port: u16, timeout: u64) -> Result<()> {
                     }
                 }
             }
+            "restart_zen" => {
+                let marionette = msg.get("marionette").and_then(Value::as_bool).unwrap_or(true);
+                let exe = zenctl_exe_path();
+                let mut cmd = Command::new(&exe);
+                cmd.args([
+                    "--host",
+                    &host,
+                    "--port",
+                    &port.to_string(),
+                    "--timeout",
+                    &timeout.to_string(),
+                    "restart",
+                    if marionette { "--marionette" } else { "--no-marionette" },
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+
+                #[cfg(unix)]
+                {
+                    use std::os::unix::process::CommandExt;
+                    extern "C" {
+                        fn setsid() -> i32;
+                    }
+                    unsafe {
+                        cmd.pre_exec(|| {
+                            let _ = setsid();
+                            Ok(())
+                        });
+                    }
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+                    const DETACHED_PROCESS: u32 = 0x0000_0008;
+                    cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS);
+                }
+
+                match cmd.spawn() {
+                    Ok(_) => {
+                        send_msg(
+                            &stdout,
+                            json!({
+                                "type": "restart_zen_result",
+                                "id": id,
+                                "ok": true,
+                                "marionette": marionette,
+                            }),
+                        );
+                    }
+                    Err(err) => {
+                        send_msg(
+                            &stdout,
+                            json!({
+                                "type": "restart_zen_result",
+                                "id": id,
+                                "ok": false,
+                                "error": format!("Failed to spawn zenctl restart ({exe}): {err}"),
+                            }),
+                        );
+                    }
+                }
+            }
             "cancel" => {
                 let target_id = msg.get("id").and_then(Value::as_str).map(str::to_string);
                 let mut cancelled_id = None;

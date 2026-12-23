@@ -1,4 +1,4 @@
-use crate::marionette::is_reachable;
+use crate::marionette::{is_reachable, MarionetteClient};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
 use serde_json::json;
@@ -168,16 +168,42 @@ pub fn print_init_report(report: &InitReport) {
     }
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestartReport {
+    pub restarted: bool,
+    pub marionette: bool,
+    pub was_running: bool,
+    pub shutdown_method: String,
+    pub command: String,
+    pub endpoint: String,
+    pub marionette_reachable: bool,
+}
+
 pub fn launch_zen(
     bin_override: Option<&str>,
     host: &str,
     port: u16,
     wait_secs: Option<u64>,
 ) -> Result<String> {
-    let mut cmd = build_launch_command(bin_override)?;
-    cmd.env("MOZ_REMOTE_ALLOW_SYSTEM_ACCESS", "1")
-        .arg("--marionette")
-        .stdin(Stdio::null())
+    launch_zen_with_mode(bin_override, true, host, port, wait_secs)
+}
+
+pub fn launch_zen_with_mode(
+    bin_override: Option<&str>,
+    marionette: bool,
+    host: &str,
+    port: u16,
+    wait_secs: Option<u64>,
+) -> Result<String> {
+    let mut cmd = build_launch_command(bin_override, marionette)?;
+    if marionette {
+        cmd.env("MOZ_REMOTE_ALLOW_SYSTEM_ACCESS", "1")
+            .arg("--marionette");
+    } else {
+        cmd.env_remove("MOZ_REMOTE_ALLOW_SYSTEM_ACCESS");
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
 
@@ -198,20 +224,217 @@ pub fn launch_zen(
     cmd.spawn()
         .with_context(|| format!("failed to launch Zen Browser ({description})"))?;
 
-    if let Some(secs) = wait_secs {
-        let deadline = Instant::now() + Duration::from_secs(secs);
-        while Instant::now() < deadline {
-            if is_reachable(host, port, 300) {
-                return Ok(description);
+    if marionette {
+        if let Some(secs) = wait_secs {
+            let deadline = Instant::now() + Duration::from_secs(secs);
+            while Instant::now() < deadline {
+                if is_reachable(host, port, 300) {
+                    return Ok(description);
+                }
+                thread::sleep(Duration::from_millis(250));
             }
-            thread::sleep(Duration::from_millis(250));
+            bail!(
+                "Zen Browser was launched ({description}), but Marionette did not become reachable at {host}:{port} within {secs}s."
+            );
         }
-        bail!(
-            "Zen Browser was launched ({description}), but Marionette did not become reachable at {host}:{port} within {secs}s."
-        );
     }
 
     Ok(description)
+}
+
+pub fn is_zen_main_process(comm: &str, args: &[&str]) -> bool {
+    if args.iter().any(|arg| *arg == "-contentproc") {
+        return false;
+    }
+    let exe_name = args
+        .first()
+        .and_then(|a| Path::new(a).file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or(comm);
+    matches!(exe_name, "zen-bin" | "zen" | "zen-browser")
+        || matches!(comm.trim(), "zen-bin" | "zen" | "zen-browser")
+}
+
+#[cfg(target_os = "linux")]
+fn find_zen_main_pids() -> Vec<i32> {
+    let self_pid = std::process::id() as i32;
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut pids = Vec::new();
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let Ok(pid) = name.parse::<i32>() else {
+            continue;
+        };
+        if pid <= 0 || pid == self_pid {
+            continue;
+        }
+        let proc_dir = entry.path();
+        let Ok(cmdline_bytes) = std::fs::read(proc_dir.join("cmdline")) else {
+            continue;
+        };
+        if cmdline_bytes.is_empty() {
+            continue;
+        }
+        let raw_args: Vec<String> = cmdline_bytes
+            .split(|b| *b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .collect();
+        let arg_refs: Vec<&str> = raw_args.iter().map(String::as_str).collect();
+        let comm = std::fs::read_to_string(proc_dir.join("comm")).unwrap_or_default();
+        if is_zen_main_process(&comm, &arg_refs) {
+            pids.push(pid);
+        }
+    }
+    pids
+}
+
+#[cfg(target_os = "linux")]
+fn send_sigterm(pid: i32) -> bool {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    unsafe { kill(pid, 15) == 0 }
+}
+
+#[cfg(target_os = "macos")]
+fn find_zen_running_macos() -> bool {
+    Command::new("pgrep")
+        .args(["-x", "zen-bin"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
+fn find_zen_running_windows() -> bool {
+    Command::new("tasklist")
+        .args(["/FI", "IMAGENAME eq zen.exe", "/NH"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("zen.exe"))
+        .unwrap_or(false)
+}
+
+fn is_zen_process_running() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        !find_zen_main_pids().is_empty()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        find_zen_running_macos()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        find_zen_running_windows()
+    }
+}
+
+pub fn restart_zen(
+    bin_override: Option<&str>,
+    marionette: bool,
+    host: &str,
+    port: u16,
+    wait_secs: u64,
+) -> Result<RestartReport> {
+    let mut was_running = false;
+    let mut shutdown_method = "none".to_string();
+
+    if is_reachable(host, port, 300) {
+        if let Ok(mut client) = MarionetteClient::connect(host, port, 5) {
+            // Ignore IO/EOF errors because Zen closes the Marionette socket during shutdown.
+            let _ = client.exec_chrome_js(
+                "Services.startup.quit(Services.startup.eAttemptQuit); return true;",
+                &[],
+            );
+            was_running = true;
+            shutdown_method = "marionette".to_string();
+        }
+    }
+
+    if !was_running {
+        #[cfg(target_os = "linux")]
+        {
+            let pids = find_zen_main_pids();
+            if !pids.is_empty() {
+                let mut sent = false;
+                for pid in pids {
+                    if send_sigterm(pid) {
+                        sent = true;
+                    }
+                }
+                if sent {
+                    was_running = true;
+                    shutdown_method = "sigterm".to_string();
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if find_zen_running_macos() {
+                let apple_ok = Command::new("osascript")
+                    .args(["-e", "tell application \"Zen\" to quit"])
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if !apple_ok {
+                    let _ = Command::new("pkill").args(["-TERM", "-x", "zen-bin"]).status();
+                }
+                was_running = true;
+                shutdown_method = "sigterm".to_string();
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if find_zen_running_windows() {
+                let _ = Command::new("taskkill").args(["/IM", "zen.exe"]).status();
+                was_running = true;
+                shutdown_method = "wm_close".to_string();
+            }
+        }
+    }
+
+    if was_running {
+        let exit_timeout = wait_secs.max(5);
+        let deadline = Instant::now() + Duration::from_secs(exit_timeout);
+        loop {
+            if !is_reachable(host, port, 150) && !is_zen_process_running() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                bail!(
+                    "Timed out after {exit_timeout}s waiting for Zen Browser to exit cleanly. Close any confirmation dialogs and retry."
+                );
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+        // Give the OS/filesystem a moment to release .parentlock before relaunching.
+        thread::sleep(Duration::from_millis(350));
+    }
+
+    let command = launch_zen_with_mode(
+        bin_override,
+        marionette,
+        host,
+        port,
+        if marionette { Some(wait_secs) } else { None },
+    )?;
+
+    Ok(RestartReport {
+        restarted: true,
+        marionette,
+        was_running,
+        shutdown_method,
+        command,
+        endpoint: format!("{host}:{port}"),
+        marionette_reachable: is_reachable(host, port, 300),
+    })
 }
 
 #[cfg(unix)]
@@ -589,7 +812,7 @@ fn platform_init(opts: InitOptions, host: &str, port: u16, reachable: bool) -> R
 }
 
 #[cfg(target_os = "linux")]
-fn build_launch_command(bin_override: Option<&str>) -> Result<Command> {
+fn build_launch_command(bin_override: Option<&str>, marionette: bool) -> Result<Command> {
     if let Some(bin) = bin_override {
         return Ok(Command::new(bin));
     }
@@ -611,7 +834,11 @@ fn build_launch_command(bin_override: Option<&str>) -> Result<Command> {
     {
         if status.success() {
             let mut cmd = Command::new("flatpak");
-            cmd.args(["run", "--env=MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1", "app.zen_browser.zen"]);
+            if marionette {
+                cmd.args(["run", "--env=MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1", "app.zen_browser.zen"]);
+            } else {
+                cmd.args(["run", "app.zen_browser.zen"]);
+            }
             return Ok(cmd);
         }
     }
@@ -781,7 +1008,7 @@ Write-Output "SHORTCUTS=$count"
 }
 
 #[cfg(target_os = "windows")]
-fn build_launch_command(bin_override: Option<&str>) -> Result<Command> {
+fn build_launch_command(bin_override: Option<&str>, _marionette: bool) -> Result<Command> {
     if let Some(bin) = bin_override {
         return Ok(Command::new(bin));
     }
@@ -975,7 +1202,7 @@ fn platform_init(opts: InitOptions, host: &str, port: u16, reachable: bool) -> R
 }
 
 #[cfg(target_os = "macos")]
-fn build_launch_command(bin_override: Option<&str>) -> Result<Command> {
+fn build_launch_command(bin_override: Option<&str>, _marionette: bool) -> Result<Command> {
     if let Some(bin) = bin_override {
         return Ok(Command::new(bin));
     }
@@ -1680,5 +1907,29 @@ StartWithLastProfile=1
             posix_single_quote("/tmp/a'b$(id)`whoami`/zenctl"),
             "'/tmp/a'\\''b$(id)`whoami`/zenctl'"
         );
+    }
+
+    #[test]
+    fn identifies_only_main_zen_processes() {
+        assert!(is_zen_main_process(
+            "zen-bin",
+            &["/opt/zen-browser-bin/zen-bin", "--marionette"]
+        ));
+        assert!(is_zen_main_process(
+            "zen-browser",
+            &["/usr/bin/zen-browser"]
+        ));
+        assert!(!is_zen_main_process(
+            "Web Content",
+            &["/opt/zen-browser-bin/zen-bin", "-contentproc", "-isForBrowser"]
+        ));
+        assert!(!is_zen_main_process(
+            "forkserver",
+            &["/opt/zen-browser-bin/zen-bin", "-contentproc", "-ipcHandle", "0"]
+        ));
+        assert!(!is_zen_main_process(
+            "zenctl",
+            &["/home/user/progs/zenctl", "native-host"]
+        ));
     }
 }

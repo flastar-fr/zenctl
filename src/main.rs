@@ -19,7 +19,7 @@ use commands::{
     tabs, workflows, workspaces, ConnConfig,
 };
 use marionette::MarionetteError;
-use setup::{launch_zen, print_init_report, run_init, InitOptions};
+use setup::{launch_zen_with_mode, print_init_report, restart_zen, run_init, InitOptions};
 use std::process::ExitCode;
 
 const AI_GUIDE: &str = include_str!("../docs/AI_GUIDE.md");
@@ -31,7 +31,8 @@ Exit codes:   0 ok | 1 error | 2 Marionette unreachable (run `zenctl init` or `z
 
 Setup:
   zenctl init [--check | --dry-run | --uninstall | --launch]
-  zenctl launch [--bin PATH] [--wait SECS]
+  zenctl launch [--no-marionette] [--bin PATH] [--wait SECS]
+  zenctl restart [--no-marionette | --marionette] [--bin PATH] [--wait SECS]
   zenctl docs [--short]
 
 Inspect:
@@ -141,19 +142,31 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Command::Launch { bin, wait } => {
-            let desc = launch_zen(bin.as_deref(), &cfg.host, cfg.port, wait)?;
+        Command::Launch {
+            no_marionette,
+            bin,
+            wait,
+        } => {
+            let marionette = !no_marionette;
+            let desc = launch_zen_with_mode(
+                bin.as_deref(),
+                marionette,
+                &cfg.host,
+                cfg.port,
+                if marionette { wait } else { None },
+            )?;
             if cfg.json {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "launched": true,
+                        "marionette": marionette,
                         "command": desc,
                         "endpoint": format!("{}:{}", cfg.host, cfg.port),
-                        "waitedSecs": wait,
+                        "waitedSecs": if marionette { wait } else { None },
                     }))?
                 );
-            } else {
+            } else if marionette {
                 println!("Launched Zen Browser ({desc}).");
                 if let Some(secs) = wait {
                     println!(
@@ -161,6 +174,34 @@ fn dispatch(cli: Cli, cfg: &ConnConfig) -> anyhow::Result<()> {
                         cfg.host, cfg.port
                     );
                 }
+            } else {
+                println!("Launched Zen Browser in clean mode without Marionette ({desc}).");
+            }
+            Ok(())
+        }
+        Command::Restart {
+            no_marionette,
+            marionette: _,
+            bin,
+            wait,
+        } => {
+            let enable_marionette = !no_marionette;
+            let report = restart_zen(bin.as_deref(), enable_marionette, &cfg.host, cfg.port, wait)?;
+            if cfg.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                let mode = if report.marionette {
+                    "with Marionette"
+                } else {
+                    "in clean mode (without Marionette)"
+                };
+                println!("Restarted Zen Browser {mode} ({}).", report.command);
+                println!("Shutdown method:      {}", report.shutdown_method);
+                println!(
+                    "Marionette reachable: {} ({})",
+                    if report.marionette_reachable { "yes" } else { "no" },
+                    report.endpoint
+                );
             }
             Ok(())
         }

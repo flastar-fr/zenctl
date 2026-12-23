@@ -66,11 +66,13 @@ const state = {
   messages: [],
   isRunning: false,
   activeRunId: null,
+  restarting: false,
   undoNotice: null,
 };
 
 let port = null;
 let runCounter = 0;
+let restartResetTimer = null;
 const pendingCaptures = new Map();
 const pendingAuditQueries = new Map();
 
@@ -106,6 +108,7 @@ function publicState() {
     messages: state.messages,
     isRunning: state.isRunning,
     activeRunId: state.activeRunId,
+    restarting: state.restarting,
     undoNotice: state.undoNotice,
   };
 }
@@ -525,6 +528,25 @@ function handleHostMessage(msg) {
       break;
     }
 
+    case "restart_zen_result":
+      if (restartResetTimer) {
+        clearTimeout(restartResetTimer);
+        restartResetTimer = null;
+      }
+      if (!msg.ok) {
+        state.restarting = false;
+        state.hostError = msg.error || "Échec du redémarrage de Zen.";
+        broadcast();
+      } else {
+        state.restarting = true;
+        restartResetTimer = setTimeout(() => {
+          state.restarting = false;
+          restartResetTimer = null;
+          broadcast();
+        }, 15000);
+      }
+      break;
+
     case "ui_focused":
       browser.runtime.sendMessage({ type: "focus_prompt" }).catch(() => {});
       break;
@@ -833,6 +855,25 @@ browser.runtime.onMessage.addListener((msg) => {
         workspace: msg.workspace || null,
       });
       return Promise.resolve({ ok: true });
+
+    case "restart_zen": {
+      const marionette = Boolean(msg.marionette);
+      state.restarting = true;
+      state.hostError = null;
+      broadcast();
+      const sent = sendHost({
+        type: "restart_zen",
+        id: `restart-${Date.now()}`,
+        marionette,
+      });
+      if (!sent) {
+        state.restarting = false;
+        state.hostError = "Host natif indisponible.";
+        broadcast();
+        return Promise.resolve({ ok: false });
+      }
+      return Promise.resolve({ ok: true });
+    }
 
     default:
       return false;
