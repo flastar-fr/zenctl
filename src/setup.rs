@@ -243,7 +243,7 @@ pub fn launch_zen_with_mode(
 }
 
 pub fn is_zen_main_process(comm: &str, args: &[&str]) -> bool {
-    if args.iter().any(|arg| *arg == "-contentproc") {
+    if args.contains(&"-contentproc") {
         return false;
     }
     let exe_name = args
