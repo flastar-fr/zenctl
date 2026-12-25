@@ -70,7 +70,7 @@ pub struct InitReport {
 pub fn build_native_host_manifest(wrapper_path: &Path) -> serde_json::Value {
     json!({
         "name": NATIVE_HOST_NAME,
-        "description": "Zenctl AI Native Messaging Host (bridges Zen Browser extension with agy and zenctl)",
+        "description": "Zenctl AI Native Messaging Host (bridges Zen Browser extension with agy/claude and zenctl)",
         "path": wrapper_path.display().to_string(),
         "type": "stdio",
         "allowed_extensions": [EXTENSION_ID]
@@ -118,6 +118,11 @@ pub fn run_init(opts: InitOptions, host: &str, port: u16) -> Result<InitReport> 
             report
                 .messages
                 .push("Registered `zenctl mcp` server in agy.".to_string());
+        }
+        if crate::native_host::ensure_claude_mcp_registered(&exe_str) {
+            report
+                .messages
+                .push("Registered `zenctl mcp` server in claude.".to_string());
         }
     }
 

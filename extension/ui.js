@@ -19,6 +19,8 @@ const els = {
   marionetteToggleBtn: document.getElementById("marionette-toggle-btn"),
   settingsBtn: document.getElementById("settings-btn"),
   controlsBar: document.getElementById("controls-bar"),
+  providerAgyBtn: document.getElementById("provider-agy-btn"),
+  providerClaudeBtn: document.getElementById("provider-claude-btn"),
   modelFamilySelect: document.getElementById("model-family-select"),
   modelEffortSelect: document.getElementById("model-effort-select"),
   setDefaultBtn: document.getElementById("set-default-btn"),
@@ -329,7 +331,34 @@ function findModelMeta(modelId) {
   return null;
 }
 
+function activeProviderAvailable(state) {
+  if (!state) return true;
+  if (state.provider === "claude") return state.claudeAvailable !== false;
+  return state.agyAvailable !== false;
+}
+
+function providerDisplayName(provider) {
+  return provider === "claude" ? "Claude" : "agy";
+}
+
+function providerBadgeName(provider) {
+  return provider === "claude" ? "Claude CLI" : "agy";
+}
+
 function renderModels(state) {
+  if (els.providerAgyBtn) {
+    els.providerAgyBtn.classList.toggle("active", state.provider !== "claude");
+    els.providerAgyBtn.title =
+      state.agyAvailable === false ? "Binaire « agy » introuvable dans le PATH" : "Utiliser agy CLI";
+  }
+  if (els.providerClaudeBtn) {
+    els.providerClaudeBtn.classList.toggle("active", state.provider === "claude");
+    els.providerClaudeBtn.title =
+      state.claudeAvailable === false
+        ? "Binaire « claude » introuvable dans le PATH"
+        : "Utiliser Claude CLI";
+  }
+
   const prevKeys = groupedModels.map((g) => g.key).join("|");
   groupedModels = buildModelGroups(state.models);
   const newKeys = groupedModels.map((g) => g.key).join("|");
@@ -372,19 +401,25 @@ function renderModels(state) {
     els.customInstructions.value = state.customInstructions || "";
   }
 
-  const isDefault = state.model === state.defaultModel && state.mode === state.defaultMode;
+  const isDefault =
+    state.provider === state.defaultProvider &&
+    state.model === state.defaultModel &&
+    state.mode === state.defaultMode;
   els.setDefaultBtn.textContent = isDefault ? "★" : "☆";
   els.setDefaultBtn.classList.toggle("is-default", isDefault);
   els.setDefaultBtn.title = isDefault
-    ? "Modèle et mode par défaut actuels"
-    : "Définir ce modèle et mode comme défaut (synchronisé)";
+    ? "Provider, modèle et mode par défaut actuels"
+    : "Définir ce provider, modèle et mode comme défaut (synchronisé)";
 
   const badgeModel = active
     ? active.variant.effort
       ? `${active.group.label} · ${active.variant.effort}`
       : active.group.label
     : state.model;
-  els.modelBadge.textContent = `${badgeModel} · ${MODE_LABELS[state.mode] || state.mode}`;
+  els.modelBadge.textContent = `${providerBadgeName(state.provider)} · ${badgeModel} · ${MODE_LABELS[state.mode] || state.mode}`;
+  if (els.promptInput) {
+    els.promptInput.placeholder = `Demande à ${providerDisplayName(state.provider)}… (@ onglet, / macro)`;
+  }
 }
 
 function renderMacrosEditor(state) {
@@ -460,7 +495,7 @@ function renderHistoryDrawer(state) {
 
 function renderHeader(state) {
   els.statusDot.classList.remove("ok", "warn");
-  if (state.hostConnected && state.marionetteReachable && state.agyAvailable !== false) {
+  if (state.hostConnected && state.marionetteReachable && activeProviderAvailable(state)) {
     els.statusDot.classList.add("ok");
   } else if (state.hostConnected) {
     els.statusDot.classList.add("warn");
@@ -505,8 +540,11 @@ function renderBanner(state) {
   } else if (!state.hostConnected && state.hostError) {
     text = `Host natif indisponible : ${state.hostError}. Lance « zenctl init » dans un terminal.`;
     isError = true;
-  } else if (state.agyAvailable === false) {
-    text = "Binaire « agy » introuvable dans le PATH.";
+  } else if (!activeProviderAvailable(state)) {
+    text =
+      state.provider === "claude"
+        ? "Binaire « claude » introuvable dans le PATH."
+        : "Binaire « agy » introuvable dans le PATH.";
     isError = true;
   } else if (state.hostConnected && !state.marionetteReachable) {
     text = "Mode normal actif (sans Marionette).";
@@ -598,7 +636,7 @@ function renderMessages(state) {
 
     const title = document.createElement("div");
     title.className = "empty-title";
-    title.textContent = "Pilote Zen Browser avec agy";
+    title.textContent = `Pilote Zen Browser avec ${providerDisplayName(state.provider)}`;
 
     const sub = document.createElement("div");
     sub.className = "empty-sub";
@@ -857,11 +895,32 @@ function render(state) {
     }
   }
   renderComposer(state);
+  if (els.quickModelMenu && !els.quickModelMenu.classList.contains("hidden")) {
+    renderQuickModelMenu();
+  }
 }
 
 function renderQuickModelMenu() {
   if (!els.quickModelMenu || !currentState) return;
   clearNode(els.quickModelMenu);
+
+  const provRow = document.createElement("div");
+  provRow.className = "quick-provider-row";
+  for (const p of [
+    { id: "agy", label: "agy" },
+    { id: "claude", label: "Claude CLI" },
+  ]) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "quick-effort-btn" + (currentState.provider === p.id ? " active" : "");
+    btn.textContent = p.label;
+    btn.addEventListener("click", () => {
+      browser.runtime.sendMessage({ type: "set_provider", provider: p.id });
+    });
+    provRow.appendChild(btn);
+  }
+  els.quickModelMenu.appendChild(provRow);
+
   for (const g of groupedModels) {
     const row = document.createElement("div");
     row.className = "quick-model-row";
@@ -1516,6 +1575,18 @@ if (els.marionetteToggleBtn) {
       type: "restart_zen",
       marionette: !currentState.marionetteReachable,
     });
+  });
+}
+
+if (els.providerAgyBtn) {
+  els.providerAgyBtn.addEventListener("click", () => {
+    browser.runtime.sendMessage({ type: "set_provider", provider: "agy" });
+  });
+}
+
+if (els.providerClaudeBtn) {
+  els.providerClaudeBtn.addEventListener("click", () => {
+    browser.runtime.sendMessage({ type: "set_provider", provider: "claude" });
   });
 }
 

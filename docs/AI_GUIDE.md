@@ -315,4 +315,4 @@ zenctl eval 'const [prefix] = arguments; return listAllTabs().filter(t => t.url.
   - macOS: `~/.local/share/zenctl/native-host.sh` + `~/Library/Application Support/Mozilla/NativeMessagingHosts/io.zenctl.host.json`
   - Windows: `%LOCALAPPDATA%\zenctl\native-host.cmd` + `%LOCALAPPDATA%\zenctl\io.zenctl.host.json` + `HKCU\Software\Mozilla\NativeMessagingHosts\io.zenctl.host`
 - The extension provides both a **quick popup** (`Alt+Shift+Z`) and a **persistent sidebar** (`Alt+Shift+S`).
-- By default it invokes `agy` with `--model gemini-helium-medium --mode auto --output-format stream-json`; both model and mode (`auto`, `accept-edits`, `plan`) are changeable from the UI and persisted in `browser.storage.local`.
+- By default it invokes `agy` with `--model gemini-helium-medium --mode auto --output-format stream-json`, and also supports **Claude CLI** (`claude` with `-p --output-format stream-json --verbose --include-partial-messages`); provider (`agy` / `claude`), model, and mode (`auto`, `accept-edits`, `plan`) are changeable from the UI and persisted in `browser.storage.sync` / `browser.storage.local`.

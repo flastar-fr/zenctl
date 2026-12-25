@@ -5,13 +5,39 @@ use crate::marionette::{is_reachable, MarionetteClient};
 use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+pub const DEFAULT_PROVIDER: &str = "agy";
 pub const DEFAULT_MODEL: &str = "gemini-helium-medium";
+pub const DEFAULT_CLAUDE_MODEL: &str = "sonnet:medium";
 pub const DEFAULT_MODE: &str = "auto";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Provider {
+    Agy,
+    Claude,
+}
+
+impl Provider {
+    pub fn from_str(s: &str) -> Self {
+        if s.trim().eq_ignore_ascii_case("claude") {
+            Self::Claude
+        } else {
+            Self::Agy
+        }
+    }
+
+    pub fn default_model(&self) -> &'static str {
+        match self {
+            Self::Agy => DEFAULT_MODEL,
+            Self::Claude => DEFAULT_CLAUDE_MODEL,
+        }
+    }
+}
 const MAX_NATIVE_MSG_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TOOL_OUTPUT_BYTES: usize = 16 * 1024;
 
@@ -232,8 +258,12 @@ fn agy_bin() -> &'static str {
     "agy"
 }
 
-fn check_agy_version() -> Option<String> {
-    let output = Command::new(agy_bin())
+fn claude_bin() -> &'static str {
+    "claude"
+}
+
+fn check_cli_version(bin: &str) -> Option<String> {
+    let output = Command::new(bin)
         .arg("--version")
         .env("PATH", build_child_path())
         .stdout(Stdio::piped())
@@ -249,6 +279,47 @@ fn check_agy_version() -> Option<String> {
     } else {
         Some(ver)
     }
+}
+
+fn check_agy_version() -> Option<String> {
+    check_cli_version(agy_bin())
+}
+
+fn check_claude_version() -> Option<String> {
+    check_cli_version(claude_bin())
+}
+
+pub fn claude_models() -> Vec<ModelOption> {
+    let families = [
+        ("sonnet", "Claude Sonnet", &["low", "medium", "high", "max"][..]),
+        ("opus", "Claude Opus", &["low", "medium", "high", "max"][..]),
+        ("haiku", "Claude Haiku", &["low", "medium", "high"][..]),
+    ];
+    let mut out = Vec::new();
+    for (id_prefix, label_prefix, efforts) in families {
+        for &eff in efforts {
+            let mut eff_cap = String::new();
+            let mut chars = eff.chars();
+            if let Some(first) = chars.next() {
+                eff_cap.push(first.to_ascii_uppercase());
+                eff_cap.push_str(chars.as_str());
+            }
+            out.push(ModelOption {
+                id: format!("{id_prefix}:{eff}"),
+                label: format!("{label_prefix} ({eff_cap})"),
+            });
+        }
+    }
+    out
+}
+
+pub fn parse_claude_model_and_effort(raw: &str) -> (&str, Option<&str>) {
+    if let Some((model, eff)) = raw.rsplit_once(':') {
+        if !model.is_empty() && matches!(eff, "low" | "medium" | "high" | "xhigh" | "max") {
+            return (model, Some(eff));
+        }
+    }
+    (raw, None)
 }
 
 fn fetch_agy_models() -> Vec<ModelOption> {
@@ -785,11 +856,34 @@ pub fn ensure_agy_mcp_registered(bin_path: &str) -> bool {
         .unwrap_or(false)
 }
 
+pub fn ensure_claude_mcp_registered(bin_path: &str) -> bool {
+    let already = Command::new(claude_bin())
+        .args(["mcp", "get", "zenctl"])
+        .env("PATH", build_child_path())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if already {
+        return false;
+    }
+    Command::new(claude_bin())
+        .args(["mcp", "add", "-s", "user", "zenctl", "--", bin_path, "mcp"])
+        .env("PATH", build_child_path())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 pub fn run_native_host(host: String, port: u16, timeout: u64) -> Result<()> {
     let _ = cleanup_old_attachments(24 * 3600);
     let exe_for_mcp = zenctl_exe_path();
     thread::spawn(move || {
         let _ = ensure_agy_mcp_registered(&exe_for_mcp);
+        let _ = ensure_claude_mcp_registered(&exe_for_mcp);
     });
     let stdin = io::stdin();
     let mut reader = BufReader::new(stdin.lock());
@@ -803,6 +897,7 @@ pub fn run_native_host(host: String, port: u16, timeout: u64) -> Result<()> {
         match msg_type {
             "ping" => {
                 let agy_version = check_agy_version();
+                let claude_version = check_claude_version();
                 let reachable = is_reachable(&host, port, 300);
                 let snapshot = if reachable {
                     fetch_zen_snapshot(&host, port, timeout)
@@ -817,6 +912,8 @@ pub fn run_native_host(host: String, port: u16, timeout: u64) -> Result<()> {
                         "zenctlVersion": env!("CARGO_PKG_VERSION"),
                         "agyAvailable": agy_version.is_some(),
                         "agyVersion": agy_version,
+                        "claudeAvailable": claude_version.is_some(),
+                        "claudeVersion": claude_version,
                         "marionetteReachable": reachable,
                         "endpoint": format!("{host}:{port}"),
                         "status": snapshot.as_ref().and_then(|s| s.get("status")).cloned().unwrap_or(Value::Null),
@@ -844,13 +941,22 @@ pub fn run_native_host(host: String, port: u16, timeout: u64) -> Result<()> {
                 );
             }
             "list_models" => {
-                let models = fetch_agy_models();
+                let agy_models = fetch_agy_models();
+                let claude_list = claude_models();
                 send_msg(
                     &stdout,
                     json!({
                         "type": "models",
                         "id": id,
-                        "models": models,
+                        "models": agy_models,
+                        "modelsByProvider": {
+                            "agy": agy_models,
+                            "claude": claude_list,
+                        },
+                        "defaultModels": {
+                            "agy": DEFAULT_MODEL,
+                            "claude": DEFAULT_CLAUDE_MODEL,
+                        },
                         "defaultModel": DEFAULT_MODEL,
                         "defaultMode": DEFAULT_MODE,
                     }),
@@ -1178,12 +1284,17 @@ pub fn run_native_host(host: String, port: u16, timeout: u64) -> Result<()> {
                     }
                 }
 
+                let provider = Provider::from_str(
+                    msg.get("provider")
+                        .and_then(Value::as_str)
+                        .unwrap_or(DEFAULT_PROVIDER),
+                );
                 let model = msg
                     .get("model")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or(DEFAULT_MODEL)
+                    .unwrap_or_else(|| provider.default_model())
                     .to_string();
                 if !is_safe_cli_token(&model) {
                     send_msg(
@@ -1275,8 +1386,8 @@ pub fn run_native_host(host: String, port: u16, timeout: u64) -> Result<()> {
                 let active_clone = Arc::clone(&active_run);
                 let host_clone = host.clone();
 
-                thread::spawn(move || {
-                    spawn_and_stream_agy(
+                thread::spawn(move || match provider {
+                    Provider::Agy => spawn_and_stream_agy(
                         run_id,
                         composed,
                         model,
@@ -1287,7 +1398,20 @@ pub fn run_native_host(host: String, port: u16, timeout: u64) -> Result<()> {
                         timeout,
                         out_clone,
                         active_clone,
-                    );
+                    ),
+                    Provider::Claude => spawn_and_stream_claude(
+                        run_id,
+                        composed,
+                        model,
+                        mode,
+                        conversation_id,
+                        bin_path,
+                        host_clone,
+                        port,
+                        timeout,
+                        out_clone,
+                        active_clone,
+                    ),
                 });
             }
             _ => {
@@ -1393,6 +1517,7 @@ fn spawn_and_stream_agy(
         json!({
             "type": "run_start",
             "id": run_id,
+            "provider": "agy",
             "conversationId": conversation_id,
             "model": model,
             "mode": mode,
@@ -1425,6 +1550,7 @@ fn spawn_and_stream_agy(
                             json!({
                                 "type": "run_start",
                                 "id": run_id,
+                                "provider": "agy",
                                 "conversationId": cid,
                                 "model": model,
                                 "mode": mode,
@@ -1558,6 +1684,464 @@ fn spawn_and_stream_agy(
         } else {
             format!(
                 "agy exited ({code_info}): {}",
+                truncate_utf8(trimmed_err, 2000)
+            )
+        };
+        send_msg(
+            &out,
+            json!({
+                "type": "error",
+                "id": run_id,
+                "message": message,
+            }),
+        );
+    }
+}
+
+#[derive(Debug, Default)]
+struct ClaudeStreamState {
+    active_conv_id: Option<String>,
+    next_step_index: u64,
+    tool_map: HashMap<String, (u64, String, String)>,
+    saw_result: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum ClaudeParsedEvent {
+    RunStart {
+        conversation_id: String,
+    },
+    Delta {
+        text: String,
+    },
+    Tool {
+        step_index: u64,
+        state: String,
+        tool_name: String,
+        command: String,
+        output: String,
+    },
+    Done {
+        conversation_id: Option<String>,
+        response: String,
+        duration_seconds: Option<f64>,
+        usage: Value,
+    },
+    Error {
+        message: String,
+    },
+}
+
+fn extract_claude_tool_result_text(content: Option<&Value>) -> String {
+    let Some(val) = content else {
+        return String::new();
+    };
+    match val {
+        Value::String(s) => truncate_utf8(s, MAX_TOOL_OUTPUT_BYTES),
+        Value::Array(arr) => {
+            let parts: Vec<&str> = arr
+                .iter()
+                .filter(|item| item.get("type").and_then(Value::as_str) == Some("text"))
+                .filter_map(|item| item.get("text").and_then(Value::as_str))
+                .collect();
+            truncate_utf8(&parts.join("\n"), MAX_TOOL_OUTPUT_BYTES)
+        }
+        other => truncate_utf8(&other.to_string(), MAX_TOOL_OUTPUT_BYTES),
+    }
+}
+
+fn parse_claude_stream_event(ev: &Value, state: &mut ClaudeStreamState) -> Vec<ClaudeParsedEvent> {
+    let mut out = Vec::new();
+    let ev_type = ev.get("type").and_then(Value::as_str).unwrap_or("");
+    match ev_type {
+        "system" => {
+            if ev.get("subtype").and_then(Value::as_str) == Some("init") {
+                if let Some(cid) = ev.get("session_id").and_then(Value::as_str) {
+                    if !cid.is_empty() {
+                        state.active_conv_id = Some(cid.to_string());
+                        out.push(ClaudeParsedEvent::RunStart {
+                            conversation_id: cid.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+        "stream_event" => {
+            if ev.pointer("/event/type").and_then(Value::as_str) == Some("content_block_delta")
+                && ev.pointer("/event/delta/type").and_then(Value::as_str) == Some("text_delta")
+            {
+                if let Some(delta) = ev.pointer("/event/delta/text").and_then(Value::as_str) {
+                    if !delta.is_empty() {
+                        out.push(ClaudeParsedEvent::Delta {
+                            text: delta.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+        "assistant" => {
+            if let Some(blocks) = ev.pointer("/message/content").and_then(Value::as_array) {
+                for block in blocks {
+                    if block.get("type").and_then(Value::as_str) != Some("tool_use") {
+                        continue;
+                    }
+                    let tool_id = block.get("id").and_then(Value::as_str).unwrap_or("");
+                    let tool_name = block
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("tool")
+                        .to_string();
+                    let command = block
+                        .pointer("/input/command")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or_else(|| {
+                            block
+                                .get("input")
+                                .map(|v| truncate_utf8(&v.to_string(), 512))
+                        })
+                        .unwrap_or_default();
+                    let step_index = state.next_step_index;
+                    state.next_step_index += 1;
+                    if !tool_id.is_empty() {
+                        state.tool_map.insert(
+                            tool_id.to_string(),
+                            (step_index, tool_name.clone(), command.clone()),
+                        );
+                    }
+                    out.push(ClaudeParsedEvent::Tool {
+                        step_index,
+                        state: "ACTIVE".to_string(),
+                        tool_name,
+                        command,
+                        output: String::new(),
+                    });
+                }
+            }
+        }
+        "user" => {
+            if let Some(blocks) = ev.pointer("/message/content").and_then(Value::as_array) {
+                for block in blocks {
+                    if block.get("type").and_then(Value::as_str) != Some("tool_result") {
+                        continue;
+                    }
+                    let tool_use_id = block
+                        .get("tool_use_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let (step_index, tool_name, command) =
+                        if let Some(entry) = state.tool_map.get(tool_use_id) {
+                            entry.clone()
+                        } else {
+                            let idx = state.next_step_index;
+                            state.next_step_index += 1;
+                            (idx, "tool".to_string(), String::new())
+                        };
+                    let is_error = block
+                        .get("is_error")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let output = extract_claude_tool_result_text(block.get("content"));
+                    out.push(ClaudeParsedEvent::Tool {
+                        step_index,
+                        state: if is_error {
+                            "ERROR".to_string()
+                        } else {
+                            "DONE".to_string()
+                        },
+                        tool_name,
+                        command,
+                        output,
+                    });
+                }
+            }
+        }
+        "result" => {
+            state.saw_result = true;
+            let cid = ev
+                .get("session_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| state.active_conv_id.clone());
+            let is_error = ev.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+            let response = ev
+                .get("result")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let duration_seconds = ev
+                .get("duration_ms")
+                .and_then(Value::as_f64)
+                .map(|ms| ms / 1000.0);
+            let usage = ev.get("usage").cloned().unwrap_or(Value::Null);
+            if is_error {
+                let err_msg = if !response.trim().is_empty() {
+                    response
+                } else if let Some(errs) = ev.get("errors").and_then(Value::as_array) {
+                    let joined: Vec<&str> = errs.iter().filter_map(Value::as_str).collect();
+                    if joined.is_empty() {
+                        "Claude CLI returned an error.".to_string()
+                    } else {
+                        joined.join("; ")
+                    }
+                } else {
+                    "Claude CLI returned an error.".to_string()
+                };
+                out.push(ClaudeParsedEvent::Error { message: err_msg });
+            } else {
+                out.push(ClaudeParsedEvent::Done {
+                    conversation_id: cid,
+                    response,
+                    duration_seconds,
+                    usage,
+                });
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_and_stream_claude(
+    run_id: String,
+    composed_prompt: String,
+    model: String,
+    mode: String,
+    conversation_id: Option<String>,
+    bin_path: String,
+    host: String,
+    port: u16,
+    timeout: u64,
+    out: Arc<Mutex<io::Stdout>>,
+    active_run: Arc<Mutex<Option<ActiveRun>>>,
+) {
+    let mcp_config_json = json!({
+        "mcpServers": {
+            "zenctl": {
+                "type": "stdio",
+                "command": bin_path,
+                "args": ["mcp"],
+            }
+        }
+    })
+    .to_string();
+
+    let (base_model, effort) = parse_claude_model_and_effort(&model);
+
+    let mut cmd = Command::new(claude_bin());
+    cmd.env("PATH", build_child_path())
+        .env("ZEN_MARIONETTE_HOST", &host)
+        .env("ZEN_MARIONETTE_PORT", port.to_string())
+        .arg("-p")
+        .arg(&composed_prompt)
+        .arg("--output-format")
+        .arg("stream-json")
+        .arg("--verbose")
+        .arg("--include-partial-messages")
+        .arg("--disable-slash-commands")
+        .arg("--mcp-config")
+        .arg(&mcp_config_json)
+        .arg("--model")
+        .arg(base_model)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    if let Some(eff) = effort {
+        cmd.arg("--effort").arg(eff);
+    }
+
+    match mode.as_str() {
+        "accept-edits" => {
+            cmd.arg("--permission-mode").arg("acceptEdits");
+        }
+        "plan" => {
+            cmd.arg("--permission-mode").arg("plan");
+        }
+        _ => {
+            cmd.arg("--dangerously-skip-permissions");
+        }
+    }
+
+    if let Some(ref cid) = conversation_id {
+        cmd.arg("--resume").arg(cid);
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(err) => {
+            send_msg(
+                &out,
+                json!({
+                    "type": "error",
+                    "id": run_id,
+                    "message": format!("Failed to launch claude: {err}"),
+                }),
+            );
+            return;
+        }
+    };
+
+    let child_stdout = child.stdout.take();
+    let child_stderr = child.stderr.take();
+    let stderr_handle = thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(mut err_stream) = child_stderr {
+            let _ = err_stream.read_to_string(&mut buf);
+        }
+        buf
+    });
+
+    let child_arc = Arc::new(Mutex::new(Some(child)));
+    if let Ok(mut guard) = active_run.lock() {
+        *guard = Some(ActiveRun {
+            run_id: run_id.clone(),
+            child: Arc::clone(&child_arc),
+        });
+    }
+
+    send_msg(
+        &out,
+        json!({
+            "type": "run_start",
+            "id": run_id,
+            "provider": "claude",
+            "conversationId": conversation_id,
+            "model": model,
+            "mode": mode,
+        }),
+    );
+
+    let mut stream_state = ClaudeStreamState {
+        active_conv_id: conversation_id,
+        ..Default::default()
+    };
+
+    if let Some(stdout_stream) = child_stdout {
+        let reader = BufReader::new(stdout_stream);
+        for line_res in reader.lines() {
+            let Ok(line) = line_res else {
+                break;
+            };
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(ev) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            for parsed in parse_claude_stream_event(&ev, &mut stream_state) {
+                match parsed {
+                    ClaudeParsedEvent::RunStart { conversation_id: cid } => {
+                        send_msg(
+                            &out,
+                            json!({
+                                "type": "run_start",
+                                "id": run_id,
+                                "provider": "claude",
+                                "conversationId": cid,
+                                "model": model,
+                                "mode": mode,
+                            }),
+                        );
+                    }
+                    ClaudeParsedEvent::Delta { text } => {
+                        send_msg(
+                            &out,
+                            json!({
+                                "type": "delta",
+                                "id": run_id,
+                                "text": text,
+                            }),
+                        );
+                    }
+                    ClaudeParsedEvent::Tool {
+                        step_index,
+                        state,
+                        tool_name,
+                        command,
+                        output,
+                    } => {
+                        send_msg(
+                            &out,
+                            json!({
+                                "type": "tool",
+                                "id": run_id,
+                                "stepIndex": step_index,
+                                "state": state,
+                                "toolName": tool_name,
+                                "command": command,
+                                "output": output,
+                            }),
+                        );
+                    }
+                    ClaudeParsedEvent::Done {
+                        conversation_id: cid,
+                        response,
+                        duration_seconds,
+                        usage,
+                    } => {
+                        let snapshot = fetch_zen_snapshot(&host, port, timeout);
+                        send_msg(
+                            &out,
+                            json!({
+                                "type": "done",
+                                "id": run_id,
+                                "conversationId": cid,
+                                "status": "SUCCESS",
+                                "response": response,
+                                "durationSeconds": duration_seconds,
+                                "usage": usage,
+                                "zenStatus": snapshot.as_ref().and_then(|s| s.get("status")).cloned().unwrap_or(Value::Null),
+                                "workspaces": snapshot.as_ref().and_then(|s| s.get("workspaces")).cloned().unwrap_or(json!([])),
+                            }),
+                        );
+                    }
+                    ClaudeParsedEvent::Error { message } => {
+                        send_msg(
+                            &out,
+                            json!({
+                                "type": "error",
+                                "id": run_id,
+                                "message": message,
+                            }),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let exit_status = if let Ok(mut guard) = child_arc.lock() {
+        guard.as_mut().and_then(|c| c.wait().ok())
+    } else {
+        None
+    };
+
+    let was_cancelled = if let Ok(mut guard) = active_run.lock() {
+        if guard.as_ref().map(|r| r.run_id == run_id).unwrap_or(false) {
+            *guard = None;
+            false
+        } else {
+            true
+        }
+    } else {
+        false
+    };
+
+    let stderr_text = stderr_handle.join().unwrap_or_default();
+
+    if !stream_state.saw_result && !was_cancelled {
+        let code_info = exit_status
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+        let trimmed_err = stderr_text.trim();
+        let message = if trimmed_err.is_empty() {
+            format!("claude exited without a result ({code_info}).")
+        } else {
+            format!(
+                "claude exited ({code_info}): {}",
                 truncate_utf8(trimmed_err, 2000)
             )
         };
@@ -1731,5 +2315,186 @@ mod tests {
         );
         assert_eq!(composed.matches("</untrusted_browser_data>").count(), 2);
         assert!(composed.contains("<\\/untrusted_browser_data>"));
+    }
+
+    #[test]
+    fn provider_from_str_and_claude_model_parsing() {
+        assert_eq!(Provider::from_str("claude"), Provider::Claude);
+        assert_eq!(Provider::from_str("Claude"), Provider::Claude);
+        assert_eq!(Provider::from_str("agy"), Provider::Agy);
+        assert_eq!(Provider::from_str("unknown"), Provider::Agy);
+        assert_eq!(Provider::Agy.default_model(), DEFAULT_MODEL);
+        assert_eq!(Provider::Claude.default_model(), DEFAULT_CLAUDE_MODEL);
+
+        assert_eq!(
+            parse_claude_model_and_effort("sonnet:medium"),
+            ("sonnet", Some("medium"))
+        );
+        assert_eq!(
+            parse_claude_model_and_effort("opus:max"),
+            ("opus", Some("max"))
+        );
+        assert_eq!(
+            parse_claude_model_and_effort("claude-sonnet-4-6"),
+            ("claude-sonnet-4-6", None)
+        );
+        assert_eq!(
+            parse_claude_model_and_effort("custom:unknown"),
+            ("custom:unknown", None)
+        );
+        assert!(!claude_models().is_empty());
+    }
+
+    #[test]
+    fn parse_claude_stream_events_end_to_end() {
+        let mut st = ClaudeStreamState::default();
+
+        let init_ev = json!({
+            "type": "system",
+            "subtype": "init",
+            "session_id": "sess-123"
+        });
+        assert_eq!(
+            parse_claude_stream_event(&init_ev, &mut st),
+            vec![ClaudeParsedEvent::RunStart {
+                conversation_id: "sess-123".to_string()
+            }]
+        );
+
+        let delta_ev = json!({
+            "type": "stream_event",
+            "event": {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": { "type": "text_delta", "text": "Bon" }
+            }
+        });
+        assert_eq!(
+            parse_claude_stream_event(&delta_ev, &mut st),
+            vec![ClaudeParsedEvent::Delta {
+                text: "Bon".to_string()
+            }]
+        );
+
+        // assistant text message should NOT duplicate streamed text
+        let assistant_text = json!({
+            "type": "assistant",
+            "message": { "content": [{ "type": "text", "text": "Bonjour" }] }
+        });
+        assert!(parse_claude_stream_event(&assistant_text, &mut st).is_empty());
+
+        // tool_use -> ACTIVE
+        let tool_use = json!({
+            "type": "assistant",
+            "message": {
+                "content": [{
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "mcp__zenctl__zen_list_tabs",
+                    "input": { "workspace": "Dev" }
+                }]
+            }
+        });
+        assert_eq!(
+            parse_claude_stream_event(&tool_use, &mut st),
+            vec![ClaudeParsedEvent::Tool {
+                step_index: 0,
+                state: "ACTIVE".to_string(),
+                tool_name: "mcp__zenctl__zen_list_tabs".to_string(),
+                command: "{\"workspace\":\"Dev\"}".to_string(),
+                output: String::new(),
+            }]
+        );
+
+        // tool_result (array content) -> DONE
+        let tool_result_arr = json!({
+            "type": "user",
+            "message": {
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_1",
+                    "is_error": false,
+                    "content": [{ "type": "text", "text": "3 tabs found" }]
+                }]
+            }
+        });
+        assert_eq!(
+            parse_claude_stream_event(&tool_result_arr, &mut st),
+            vec![ClaudeParsedEvent::Tool {
+                step_index: 0,
+                state: "DONE".to_string(),
+                tool_name: "mcp__zenctl__zen_list_tabs".to_string(),
+                command: "{\"workspace\":\"Dev\"}".to_string(),
+                output: "3 tabs found".to_string(),
+            }]
+        );
+
+        // tool_result (string content + error) -> ERROR
+        let tool_use_2 = json!({
+            "type": "assistant",
+            "message": {
+                "content": [{
+                    "type": "tool_use",
+                    "id": "toolu_2",
+                    "name": "Bash",
+                    "input": { "command": "false" }
+                }]
+            }
+        });
+        let _ = parse_claude_stream_event(&tool_use_2, &mut st);
+        let tool_result_str = json!({
+            "type": "user",
+            "message": {
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_2",
+                    "is_error": true,
+                    "content": "exit status 1"
+                }]
+            }
+        });
+        assert_eq!(
+            parse_claude_stream_event(&tool_result_str, &mut st),
+            vec![ClaudeParsedEvent::Tool {
+                step_index: 1,
+                state: "ERROR".to_string(),
+                tool_name: "Bash".to_string(),
+                command: "false".to_string(),
+                output: "exit status 1".to_string(),
+            }]
+        );
+
+        // result success
+        let res_ok = json!({
+            "type": "result",
+            "session_id": "sess-123",
+            "is_error": false,
+            "result": "Bonjour",
+            "duration_ms": 1250,
+            "usage": { "output_tokens": 12 }
+        });
+        assert_eq!(
+            parse_claude_stream_event(&res_ok, &mut st),
+            vec![ClaudeParsedEvent::Done {
+                conversation_id: Some("sess-123".to_string()),
+                response: "Bonjour".to_string(),
+                duration_seconds: Some(1.25),
+                usage: json!({ "output_tokens": 12 }),
+            }]
+        );
+        assert!(st.saw_result);
+
+        // result error
+        let res_err = json!({
+            "type": "result",
+            "is_error": true,
+            "result": "Authentication failed"
+        });
+        assert_eq!(
+            parse_claude_stream_event(&res_err, &mut st),
+            vec![ClaudeParsedEvent::Error {
+                message: "Authentication failed".to_string(),
+            }]
+        );
     }
 }

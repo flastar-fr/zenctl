@@ -1,5 +1,8 @@
 const HOST_NAME = "io.zenctl.host";
+const DEFAULT_PROVIDER = "agy";
+const VALID_PROVIDERS = ["agy", "claude"];
 const DEFAULT_MODEL = "gemini-helium-medium";
+const DEFAULT_CLAUDE_MODEL = "sonnet:medium";
 const DEFAULT_MODE = "auto";
 const MAX_HISTORY_CONVS = 20;
 
@@ -42,16 +45,43 @@ const FALLBACK_MODELS = [
   { id: "claude-opus-5-5-medium", label: "Claude Opus 5.5 (Medium)" },
 ];
 
+const FALLBACK_CLAUDE_MODELS = [
+  { id: "sonnet:low", label: "Claude Sonnet (Low)" },
+  { id: "sonnet:medium", label: "Claude Sonnet (Medium)" },
+  { id: "sonnet:high", label: "Claude Sonnet (High)" },
+  { id: "sonnet:max", label: "Claude Sonnet (Max)" },
+  { id: "opus:low", label: "Claude Opus (Low)" },
+  { id: "opus:medium", label: "Claude Opus (Medium)" },
+  { id: "opus:high", label: "Claude Opus (High)" },
+  { id: "opus:max", label: "Claude Opus (Max)" },
+  { id: "haiku:low", label: "Claude Haiku (Low)" },
+  { id: "haiku:medium", label: "Claude Haiku (Medium)" },
+  { id: "haiku:high", label: "Claude Haiku (High)" },
+];
+
 const state = {
   hostConnected: false,
   hostError: null,
   zenctlVersion: null,
   agyAvailable: null,
   agyVersion: null,
+  claudeAvailable: null,
+  claudeVersion: null,
   marionetteReachable: false,
   zenStatus: null,
   workspaces: [],
   tabs: [],
+  provider: DEFAULT_PROVIDER,
+  defaultProvider: DEFAULT_PROVIDER,
+  conversationProvider: null,
+  modelsByProvider: {
+    agy: FALLBACK_MODELS.slice(),
+    claude: FALLBACK_CLAUDE_MODELS.slice(),
+  },
+  defaultModels: {
+    agy: DEFAULT_MODEL,
+    claude: DEFAULT_CLAUDE_MODEL,
+  },
   models: FALLBACK_MODELS.slice(),
   defaultModel: DEFAULT_MODEL,
   defaultMode: DEFAULT_MODE,
@@ -83,10 +113,14 @@ function publicState() {
     zenctlVersion: state.zenctlVersion,
     agyAvailable: state.agyAvailable,
     agyVersion: state.agyVersion,
+    claudeAvailable: state.claudeAvailable,
+    claudeVersion: state.claudeVersion,
     marionetteReachable: state.marionetteReachable,
     zenStatus: state.zenStatus,
     workspaces: state.workspaces,
     tabs: state.tabs,
+    provider: state.provider,
+    defaultProvider: state.defaultProvider,
     models: state.models,
     defaultModel: state.defaultModel,
     defaultMode: state.defaultMode,
@@ -99,6 +133,7 @@ function publicState() {
       id: c.id,
       conversationId: c.conversationId,
       title: c.title,
+      provider: c.provider || DEFAULT_PROVIDER,
       model: c.model,
       updatedAt: c.updatedAt,
       messageCount: Array.isArray(c.messages) ? c.messages.length : 0,
@@ -119,6 +154,8 @@ function broadcast() {
 
 async function loadPrefs() {
   const syncKeys = [
+    "defaultProvider",
+    "defaultModels",
     "defaultModel",
     "defaultMode",
     "model",
@@ -145,16 +182,30 @@ async function loadPrefs() {
     }
   } catch (_) {}
 
+  if (typeof saved.defaultProvider === "string" && VALID_PROVIDERS.includes(saved.defaultProvider)) {
+    state.defaultProvider = saved.defaultProvider;
+    state.provider = saved.defaultProvider;
+  }
+  if (saved.defaultModels && typeof saved.defaultModels === "object") {
+    for (const p of VALID_PROVIDERS) {
+      if (typeof saved.defaultModels[p] === "string" && saved.defaultModels[p].trim()) {
+        state.defaultModels[p] = saved.defaultModels[p].trim();
+      }
+    }
+  }
+
   const storedDefaultModel =
     typeof saved.defaultModel === "string" && saved.defaultModel.trim()
       ? saved.defaultModel
       : typeof saved.model === "string" && saved.model.trim()
         ? saved.model
         : null;
-  if (storedDefaultModel) {
-    state.defaultModel = storedDefaultModel;
-    state.model = storedDefaultModel;
+  if (storedDefaultModel && (!saved.defaultModels || !saved.defaultModels[state.provider])) {
+    state.defaultModels[state.provider] = storedDefaultModel;
   }
+  state.models = state.modelsByProvider[state.provider] || FALLBACK_MODELS.slice();
+  state.defaultModel = state.defaultModels[state.provider] || DEFAULT_MODEL;
+  state.model = state.defaultModel;
 
   const storedDefaultMode =
     typeof saved.defaultMode === "string" && ["auto", "accept-edits", "plan"].includes(saved.defaultMode)
@@ -180,6 +231,8 @@ async function loadPrefs() {
 
 async function savePrefs() {
   const prefs = {
+    defaultProvider: state.defaultProvider,
+    defaultModels: state.defaultModels,
     defaultModel: state.defaultModel,
     defaultMode: state.defaultMode,
     includeTabContext: state.includeTabContext,
@@ -211,6 +264,7 @@ function recordCurrentConversation() {
   const snapshot = {
     id: state.localChatId,
     conversationId: state.conversationId,
+    provider: state.provider,
     title,
     model: state.model,
     mode: state.mode,
@@ -230,12 +284,36 @@ if (browser.storage && browser.storage.onChanged) {
     if (areaName !== "sync") return;
     let updated = false;
     if (
+      changes.defaultProvider &&
+      typeof changes.defaultProvider.newValue === "string" &&
+      VALID_PROVIDERS.includes(changes.defaultProvider.newValue)
+    ) {
+      const prevDefault = state.defaultProvider;
+      state.defaultProvider = changes.defaultProvider.newValue;
+      if (state.provider === prevDefault && !state.isRunning) {
+        state.provider = state.defaultProvider;
+        state.models = state.modelsByProvider[state.provider] || FALLBACK_MODELS.slice();
+      }
+      updated = true;
+    }
+    if (changes.defaultModels && changes.defaultModels.newValue && typeof changes.defaultModels.newValue === "object") {
+      for (const p of VALID_PROVIDERS) {
+        const val = changes.defaultModels.newValue[p];
+        if (typeof val === "string" && val.trim()) {
+          state.defaultModels[p] = val.trim();
+        }
+      }
+      state.defaultModel = state.defaultModels[state.provider] || DEFAULT_MODEL;
+      updated = true;
+    }
+    if (
       changes.defaultModel &&
       typeof changes.defaultModel.newValue === "string" &&
       changes.defaultModel.newValue.trim()
     ) {
       const prevDefault = state.defaultModel;
       state.defaultModel = changes.defaultModel.newValue;
+      state.defaultModels[state.provider] = state.defaultModel;
       if (state.model === prevDefault && !state.isRunning) {
         state.model = state.defaultModel;
       }
@@ -362,6 +440,8 @@ function handleHostMessage(msg) {
       state.zenctlVersion = msg.zenctlVersion || null;
       state.agyAvailable = Boolean(msg.agyAvailable);
       state.agyVersion = msg.agyVersion || null;
+      state.claudeAvailable = Boolean(msg.claudeAvailable);
+      state.claudeVersion = msg.claudeVersion || null;
       state.marionetteReachable = Boolean(msg.marionetteReachable);
       state.zenStatus = msg.status || null;
       state.workspaces = Array.isArray(msg.workspaces) ? msg.workspaces : [];
@@ -383,11 +463,32 @@ function handleHostMessage(msg) {
       break;
 
     case "models":
-      if (Array.isArray(msg.models) && msg.models.length > 0) {
-        state.models = msg.models;
-        if (!state.models.some((m) => m.id === state.defaultModel)) {
-          state.defaultModel = msg.defaultModel || state.models[0].id;
+      if (msg.modelsByProvider && typeof msg.modelsByProvider === "object") {
+        for (const p of VALID_PROVIDERS) {
+          if (Array.isArray(msg.modelsByProvider[p]) && msg.modelsByProvider[p].length > 0) {
+            state.modelsByProvider[p] = msg.modelsByProvider[p];
+          }
         }
+      } else if (Array.isArray(msg.models) && msg.models.length > 0) {
+        state.modelsByProvider.agy = msg.models;
+      }
+      if (msg.defaultModels && typeof msg.defaultModels === "object") {
+        for (const p of VALID_PROVIDERS) {
+          const list = state.modelsByProvider[p] || [];
+          if (list.length > 0 && !list.some((m) => m.id === state.defaultModels[p])) {
+            state.defaultModels[p] = msg.defaultModels[p] || list[0].id;
+          }
+        }
+      }
+      state.models = state.modelsByProvider[state.provider] || [];
+      if (state.models.length > 0) {
+        if (!state.models.some((m) => m.id === state.defaultModels[state.provider])) {
+          state.defaultModels[state.provider] =
+            (msg.defaultModels && msg.defaultModels[state.provider]) ||
+            (state.provider === "agy" ? msg.defaultModel : null) ||
+            state.models[0].id;
+        }
+        state.defaultModel = state.defaultModels[state.provider];
         if (!state.models.some((m) => m.id === state.model)) {
           state.model = state.defaultModel;
         }
@@ -422,9 +523,11 @@ function handleHostMessage(msg) {
     case "run_start": {
       if (msg.conversationId) {
         state.conversationId = msg.conversationId;
+        state.conversationProvider = msg.provider || state.provider;
       }
       const assistant = findAssistantMsg(msg.id);
       if (assistant) {
+        assistant.provider = msg.provider || assistant.provider;
         assistant.model = msg.model || assistant.model;
         assistant.mode = msg.mode || assistant.mode;
       }
@@ -598,6 +701,13 @@ async function handleSendPrompt(rawPrompt, rawAttachments) {
   const runId = `run-${Date.now()}-${++runCounter}`;
   const context = state.includeTabContext ? await captureActiveTabContext() : null;
   state.undoNotice = null;
+  if (
+    state.conversationId &&
+    state.conversationProvider &&
+    state.conversationProvider !== state.provider
+  ) {
+    state.conversationId = null;
+  }
 
   state.messages.push({
     role: "user",
@@ -617,6 +727,7 @@ async function handleSendPrompt(rawPrompt, rawAttachments) {
     tools: [],
     streaming: true,
     status: "RUNNING",
+    provider: state.provider,
     model: state.model,
     mode: state.mode,
     error: null,
@@ -632,6 +743,7 @@ async function handleSendPrompt(rawPrompt, rawAttachments) {
     type: "prompt",
     id: runId,
     prompt: effectivePrompt,
+    provider: state.provider,
     model: state.model,
     mode: state.mode,
     conversationId: state.conversationId,
@@ -669,6 +781,23 @@ browser.runtime.onMessage.addListener((msg) => {
       sendHost({ type: "list_models", id: `models-${Date.now()}` });
       return Promise.resolve({ ok: true });
 
+    case "set_provider": {
+      if (typeof msg.provider === "string" && VALID_PROVIDERS.includes(msg.provider)) {
+        state.provider = msg.provider;
+        state.models = state.modelsByProvider[state.provider] || [];
+        state.defaultModel =
+          state.defaultModels[state.provider] ||
+          (state.models[0] && state.models[0].id) ||
+          DEFAULT_MODEL;
+        state.model = state.defaultModel;
+        if (state.conversationId && state.conversationProvider !== state.provider) {
+          state.conversationId = null;
+        }
+        broadcast();
+      }
+      return Promise.resolve(publicState());
+    }
+
     case "set_model_session":
       if (typeof msg.model === "string" && msg.model.trim()) state.model = msg.model;
       if (typeof msg.mode === "string" && ["auto", "accept-edits", "plan"].includes(msg.mode)) {
@@ -678,8 +807,10 @@ browser.runtime.onMessage.addListener((msg) => {
       return Promise.resolve(publicState());
 
     case "set_default_model":
+      state.defaultProvider = state.provider;
       state.defaultModel =
         typeof msg.model === "string" && msg.model.trim() ? msg.model : state.model;
+      state.defaultModels[state.provider] = state.defaultModel;
       state.defaultMode =
         typeof msg.mode === "string" && ["auto", "accept-edits", "plan"].includes(msg.mode)
           ? msg.mode
@@ -732,8 +863,16 @@ browser.runtime.onMessage.addListener((msg) => {
     case "load_conversation": {
       const found = state.conversations.find((c) => c.id === msg.id);
       if (found && !state.isRunning) {
+        const nextProvider =
+          typeof found.provider === "string" && VALID_PROVIDERS.includes(found.provider)
+            ? found.provider
+            : DEFAULT_PROVIDER;
         state.localChatId = found.id;
+        state.provider = nextProvider;
+        state.conversationProvider = nextProvider;
         state.conversationId = found.conversationId || null;
+        state.models = state.modelsByProvider[nextProvider] || FALLBACK_MODELS.slice();
+        state.defaultModel = state.defaultModels[nextProvider] || DEFAULT_MODEL;
         state.messages = Array.isArray(found.messages) ? found.messages.slice() : [];
         state.model = found.model || state.defaultModel;
         state.mode = found.mode || state.defaultMode;
@@ -838,6 +977,10 @@ browser.runtime.onMessage.addListener((msg) => {
       state.localChatId = `chat-${Date.now()}`;
       state.messages = [];
       state.conversationId = null;
+      state.conversationProvider = null;
+      state.provider = state.defaultProvider;
+      state.models = state.modelsByProvider[state.provider] || FALLBACK_MODELS.slice();
+      state.defaultModel = state.defaultModels[state.provider] || DEFAULT_MODEL;
       state.model = state.defaultModel;
       state.mode = state.defaultMode;
       state.isRunning = false;

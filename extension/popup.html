@@ -43,6 +43,13 @@
       <div id="audit-drawer" class="drawer hidden"></div>
 
       <div id="controls-bar" class="controls-bar hidden">
+        <div class="provider-picker">
+          <span class="field-label">Provider</span>
+          <div class="provider-toggle" role="group" aria-label="Provider CLI">
+            <button id="provider-agy-btn" class="provider-btn" type="button" data-provider="agy">agy</button>
+            <button id="provider-claude-btn" class="provider-btn" type="button" data-provider="claude">Claude CLI</button>
+          </div>
+        </div>
         <div class="model-picker">
           <select id="model-family-select" class="model-select" aria-label="Modèle"></select>
           <select id="model-effort-select" class="model-select effort" aria-label="Effort"></select>
